@@ -49,6 +49,10 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorT(c, "Subscription plan is not enabled")
 		return
 	}
+	if err := plan.CheckPurchaseGroup(c.GetInt("id")); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	amount := subscriptionEpayAmount(plan.PriceAmount)
 	if amount == "" {
 		common.ApiErrorT(c, "Plan amount is too low")

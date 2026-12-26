@@ -200,7 +200,9 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 }
 
 // PrepareTieredBillingForSelectedGroup refreshes routing-dependent billing
-// state before an upstream attempt. An existing session reserves any higher
+// state before an upstream attempt. Under every pricing mode, a subscription
+// reservation that does not cover the selected group moves to funding that
+// does. An existing session reserves any higher
 // estimate before sending. If the initial group was free and skipped
 // pre-consume, switching to a paid group creates the session at that point.
 func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
@@ -212,6 +214,15 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 			http.StatusBadRequest,
 			types.ErrOptionWithSkipRetry(),
 		)
+	}
+	if relayInfo != nil {
+		quota := relayInfo.FinalPreConsumedQuota
+		if snap != nil {
+			quota = snap.EstimatedQuotaAfterGroup
+		}
+		if apiErr := moveBillingToSelectedGroup(c, relayInfo, quota); apiErr != nil {
+			return apiErr
+		}
 	}
 	if snap == nil {
 		return nil

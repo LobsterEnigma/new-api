@@ -286,6 +286,18 @@ export function SubscriptionPurchaseDialog(props: Props) {
               <GroupBadge group={plan.upgrade_group} />
             </div>
           )}
+          {!!plan.allowed_groups?.length && (
+            <div className='flex items-start justify-between gap-3'>
+              <span className='text-muted-foreground shrink-0 text-sm'>
+                {t('Usable Groups')}
+              </span>
+              <div className='flex min-w-0 flex-wrap justify-end gap-1'>
+                {plan.allowed_groups.map((group) => (
+                  <GroupBadge key={group} group={group} />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {limitReached && (

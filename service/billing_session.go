@@ -108,10 +108,37 @@ func (s *BillingSession) Settle(actualQuota int) error {
 
 // Refund 退还所有预扣费，幂等安全，异步执行。
 func (s *BillingSession) Refund(c *gin.Context) {
+	refund := s.claimRefund(c)
+	if refund == nil {
+		return
+	}
+	billingRefunds.mu.Lock()
+	if billingRefunds.active == 0 {
+		billingRefunds.idle = make(chan struct{})
+	}
+	billingRefunds.active++
+	billingRefunds.mu.Unlock()
+	gopool.Go(func() {
+		defer func() {
+			billingRefunds.mu.Lock()
+			billingRefunds.active--
+			if billingRefunds.active == 0 {
+				close(billingRefunds.idle)
+				billingRefunds.idle = nil
+			}
+			billingRefunds.mu.Unlock()
+		}()
+		refund()
+	})
+}
+
+// claimRefund 将会话标记为已退款并返回退款操作，没有可退的预扣时返回 nil。
+// 每个会话只会返回一次退款操作，调用方必须执行它。
+func (s *BillingSession) claimRefund(c *gin.Context) func() {
 	s.mu.Lock()
 	if s.settled || s.refunded || !s.needsRefundLocked() {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	s.refunded = true
 	s.mu.Unlock()
@@ -131,22 +158,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	subscriptionId := s.relayInfo.SubscriptionId
 	funding := s.funding
 
-	billingRefunds.mu.Lock()
-	if billingRefunds.active == 0 {
-		billingRefunds.idle = make(chan struct{})
-	}
-	billingRefunds.active++
-	billingRefunds.mu.Unlock()
-	gopool.Go(func() {
-		defer func() {
-			billingRefunds.mu.Lock()
-			billingRefunds.active--
-			if billingRefunds.active == 0 {
-				close(billingRefunds.idle)
-				billingRefunds.idle = nil
-			}
-			billingRefunds.mu.Unlock()
-		}()
+	return func() {
 		// 1) 退还资金来源
 		if err := funding.Refund(); err != nil {
 			common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
@@ -162,7 +174,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 				common.SysLog(common.LogText("error refunding token quota: %s", err.Error()))
 			}
 		}
-	})
+	}
 }
 
 // NeedsRefund 返回是否存在需要退还的预扣状态。
@@ -426,6 +438,42 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	if relayInfo == nil {
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
+	return newBillingSession(c, relayInfo, preConsumedQuota, relayInfo.RequestId)
+}
+
+// moveBillingToSelectedGroup 在 auto 重试换组后复核预扣的订阅。订阅不覆盖新分组时，
+// 先退回预扣，再按计费偏好为新分组重新选择资金来源；没有可用来源则拒绝请求。
+// 免费分组结算为 0，保留原预扣即可。钱包没有分组限制，不需要更换。
+func moveBillingToSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo, quota int) *types.NewAPIError {
+	session, ok := relayInfo.Billing.(*BillingSession)
+	if !ok || relayInfo.PriceData.GroupRatioInfo.GroupRatio == 0 {
+		return nil
+	}
+	sub, ok := session.funding.(*SubscriptionFunding)
+	if !ok || sub.allowedGroups.Allows(relayInfo.UsingGroup) {
+		return nil
+	}
+	refund := session.claimRefund(c)
+	if refund == nil {
+		return types.NewError(errors.New("billing session cannot change group"), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+	}
+	// 同步退款，否则令牌或订阅的剩余额度可能不够重新预扣。
+	refund()
+	relayInfo.Billing = nil
+	relayInfo.BillingSource = ""
+	relayInfo.SubscriptionId = 0
+	relayInfo.FinalPreConsumedQuota = 0
+
+	// 原请求 ID 的预扣记录已标记退款，重新预扣需要新的记录 ID。
+	moved, apiErr := newBillingSession(c, relayInfo, quota, common.NewRequestId())
+	if apiErr != nil {
+		return apiErr
+	}
+	relayInfo.Billing = moved
+	return nil
+}
+
+func newBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preConsumedQuota int, reservationId string) (*BillingSession, *types.NewAPIError) {
 
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)
 
@@ -469,8 +517,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			relayInfo: relayInfo,
 			lang:      i18n.StatedLang(c),
 			funding: &SubscriptionFunding{
-				requestId: relayInfo.RequestId,
+				requestId: reservationId,
 				userId:    relayInfo.UserId,
+				group:     relayInfo.UsingGroup,
 				modelName: relayInfo.GetBillingModelName(),
 				amount:    subConsume,
 			},
@@ -500,7 +549,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	case "subscription_first":
 		fallthrough
 	default:
-		hasSub, subCheckErr := model.HasActiveUserSubscription(relayInfo.UserId)
+		hasSub, subCheckErr := model.HasActiveUserSubscription(relayInfo.UserId, relayInfo.UsingGroup)
 		if subCheckErr != nil {
 			return nil, types.NewError(subCheckErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}
@@ -511,7 +560,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		if apiErr != nil {
 			if apiErr.GetErrorCode() == types.ErrorCodeInsufficientUserQuota {
 				// 仅当用户的活跃订阅允许钱包回退时才回退到钱包，否则返回订阅额度不足错误
-				allowOverflow, overflowErr := model.UserActiveSubscriptionsAllowWalletOverflow(relayInfo.UserId)
+				allowOverflow, overflowErr := model.UserActiveSubscriptionsAllowWalletOverflow(relayInfo.UserId, relayInfo.UsingGroup)
 				if overflowErr != nil {
 					return nil, types.NewError(overflowErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 				}

@@ -42,6 +42,9 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 		)
 	}
 	if relayInfo != nil && relayInfo.Billing != nil {
+		if apiErr := moveBillingToSelectedGroup(c, relayInfo, preConsumedQuota); apiErr != nil {
+			return apiErr
+		}
 		if err := relayInfo.Billing.ReserveBeforeSubmit(preConsumedQuota); err != nil {
 			var apiErr *types.NewAPIError
 			if errors.As(err, &apiErr) {
