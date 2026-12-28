@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,8 +40,16 @@ func GetSubscriptionPlans(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	userGroup, err := model.GetUserGroup(c.GetInt("id"), false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	result := make([]SubscriptionPlanDTO, 0, len(plans))
 	for _, p := range plans {
+		if !p.PurchaseGroups.Allows(userGroup) {
+			continue
+		}
 		p.NormalizeDefaults()
 		result = append(result, SubscriptionPlanDTO{
 			Plan: p,
@@ -137,6 +146,18 @@ type AdminUpsertSubscriptionPlanRequest struct {
 	Plan model.SubscriptionPlan `json:"plan"`
 }
 
+func normalizeSubscriptionPlanGroups(plan *model.SubscriptionPlan) error {
+	plan.AllowedGroups = plan.AllowedGroups.Normalize()
+	plan.PurchaseGroups = plan.PurchaseGroups.Normalize()
+	known := ratio_setting.GetGroupRatioCopy()
+	for _, group := range slices.Concat(plan.AllowedGroups, plan.PurchaseGroups) {
+		if _, ok := known[group]; !ok {
+			return common.NewMessage("Group {{group}} does not exist", map[string]any{"group": group})
+		}
+	}
+	return nil
+}
+
 func AdminCreateSubscriptionPlan(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
 		return
@@ -197,6 +218,10 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 			common.ApiErrorT(c, "Downgrade group does not exist")
 			return
 		}
+	}
+	if err := normalizeSubscriptionPlanGroups(&req.Plan); err != nil {
+		common.ApiError(c, err)
+		return
 	}
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
@@ -272,6 +297,10 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 			return
 		}
 	}
+	if err := normalizeSubscriptionPlanGroups(&req.Plan); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
@@ -306,6 +335,13 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 		}
 		if req.Plan.AllowWalletOverflow != nil {
 			updateMap["allow_wallet_overflow"] = *req.Plan.AllowWalletOverflow
+		}
+		// A client that omits the lists must not lift the restriction.
+		if req.Plan.AllowedGroups != nil {
+			updateMap["allowed_groups"] = req.Plan.AllowedGroups
+		}
+		if req.Plan.PurchaseGroups != nil {
+			updateMap["purchase_groups"] = req.Plan.PurchaseGroups
 		}
 		if err := tx.Model(&model.SubscriptionPlan{}).Where("id = ?", id).Updates(updateMap).Error; err != nil {
 			return err

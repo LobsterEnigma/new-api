@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +41,7 @@ var (
 )
 
 const (
-	subscriptionPlanCacheNamespace     = "new-api:subscription_plan:v1"
+	subscriptionPlanCacheNamespace     = "new-api:subscription_plan:v2"
 	subscriptionPlanInfoCacheNamespace = "new-api:subscription_plan_info:v1"
 )
 
@@ -191,6 +192,12 @@ type SubscriptionPlan struct {
 	// Downgrade user group on expiry (empty = revert to the group held before purchase)
 	DowngradeGroup string `json:"downgrade_group" gorm:"type:varchar(64);default:''"`
 
+	// Groups whose requests may use the plan quota (empty = all groups)
+	AllowedGroups SubscriptionGroups `json:"allowed_groups"`
+
+	// User groups that may see and purchase the plan (empty = all groups)
+	PurchaseGroups SubscriptionGroups `json:"purchase_groups"`
+
 	// Total quota (amount in quota units, 0 = unlimited)
 	TotalAmount int64 `json:"total_amount" gorm:"type:bigint;not null;default:0"`
 
@@ -221,6 +228,26 @@ func (p *SubscriptionPlan) NormalizeDefaults() {
 	if p.AllowWalletOverflow == nil {
 		p.AllowWalletOverflow = common.GetPointer(true)
 	}
+}
+
+func errSubscriptionPurchaseGroup() error {
+	return common.NewMessage("This plan is not available to your user group")
+}
+
+// CheckPurchaseGroup rejects a user whose group may not purchase the plan. It
+// runs before an order is created; a paid order is always delivered.
+func (p *SubscriptionPlan) CheckPurchaseGroup(userId int) error {
+	if len(p.PurchaseGroups) == 0 {
+		return nil
+	}
+	group, err := GetUserGroup(userId, true)
+	if err != nil {
+		return err
+	}
+	if !p.PurchaseGroups.Allows(group) {
+		return errSubscriptionPurchaseGroup()
+	}
+	return nil
 }
 
 // Subscription order (payment -> webhook -> create UserSubscription)
@@ -299,6 +326,9 @@ type UserSubscription struct {
 
 	// Whether wallet fallback is allowed after this subscription's quota is exhausted (snapshot from plan)
 	AllowWalletOverflow bool `json:"allow_wallet_overflow"`
+
+	// Groups whose requests may use this subscription (snapshot from plan; empty = all groups)
+	AllowedGroups SubscriptionGroups `json:"allowed_groups"`
 
 	CreatedAt int64 `json:"created_at" gorm:"bigint"`
 	UpdatedAt int64 `json:"updated_at" gorm:"bigint"`
@@ -572,6 +602,7 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		PrevUserGroup:       prevGroup,
 		DowngradeGroup:      strings.TrimSpace(plan.DowngradeGroup),
 		AllowWalletOverflow: allowWalletOverflow,
+		AllowedGroups:       plan.AllowedGroups,
 		CreatedAt:           common.GetTimestamp(),
 		UpdatedAt:           common.GetTimestamp(),
 	}
@@ -816,6 +847,9 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
 			return err
 		}
+		if !plan.PurchaseGroups.Allows(user.Group) {
+			return errSubscriptionPurchaseGroup()
+		}
 		if requiredQuota > 0 && user.Quota < requiredQuota {
 			return common.NewMessage("Insufficient balance")
 		}
@@ -893,38 +927,43 @@ func GetAllActiveUserSubscriptions(userId int) ([]SubscriptionSummary, error) {
 	return buildSubscriptionSummaries(subs), nil
 }
 
-// HasActiveUserSubscription returns whether the user has any active subscription.
-// This is a lightweight existence check to avoid heavy pre-consume transactions.
-func HasActiveUserSubscription(userId int) (bool, error) {
+// activeUserSubscriptionsForGroup loads the active subscriptions that may pay
+// for requests of the group, with only the columns the funding choice needs.
+func activeUserSubscriptionsForGroup(userId int, group string) ([]UserSubscription, error) {
 	if userId <= 0 {
-		return false, errors.New("invalid userId")
+		return nil, errors.New("invalid userId")
 	}
-	now := common.GetTimestamp()
-	var count int64
-	if err := DB.Model(&UserSubscription{}).
-		Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
-		Count(&count).Error; err != nil {
-		return false, err
+	var subs []UserSubscription
+	if err := DB.Select("id", "allow_wallet_overflow", "allowed_groups").
+		Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", common.GetTimestamp()).
+		Find(&subs).Error; err != nil {
+		return nil, err
 	}
-	return count > 0, nil
+	return slices.DeleteFunc(subs, func(sub UserSubscription) bool {
+		return !sub.AllowedGroups.Allows(group)
+	}), nil
+}
+
+// HasActiveUserSubscription returns whether an active subscription may pay for
+// requests of the group.
+// This is a lightweight existence check to avoid heavy pre-consume transactions.
+func HasActiveUserSubscription(userId int, group string) (bool, error) {
+	subs, err := activeUserSubscriptionsForGroup(userId, group)
+	return len(subs) > 0, err
 }
 
 // UserActiveSubscriptionsAllowWalletOverflow returns whether wallet balance may be used
 // after the user's subscription quota is exhausted. A single active subscription that
 // disallows wallet overflow (allow_wallet_overflow = false) blocks the fallback.
-func UserActiveSubscriptionsAllowWalletOverflow(userId int) (bool, error) {
-	if userId <= 0 {
-		return false, errors.New("invalid userId")
-	}
-	now := common.GetTimestamp()
-	var strictCount int64
-	if err := DB.Model(&UserSubscription{}).
-		Where("user_id = ? AND status = ? AND end_time > ? AND allow_wallet_overflow = ?",
-			userId, "active", now, false).
-		Count(&strictCount).Error; err != nil {
+// Subscriptions that do not cover the group have no say.
+func UserActiveSubscriptionsAllowWalletOverflow(userId int, group string) (bool, error) {
+	subs, err := activeUserSubscriptionsForGroup(userId, group)
+	if err != nil {
 		return false, err
 	}
-	return strictCount == 0, nil
+	return !slices.ContainsFunc(subs, func(sub UserSubscription) bool {
+		return !sub.AllowWalletOverflow
+	}), nil
 }
 
 // GetAllUserSubscriptions returns all subscriptions (active and expired) for a user.
@@ -1167,6 +1206,7 @@ type SubscriptionPreConsumeResult struct {
 	AmountTotal        int64
 	AmountUsedBefore   int64
 	AmountUsedAfter    int64
+	AllowedGroups      SubscriptionGroups
 }
 
 // ExpireDueSubscriptions marks expired subscriptions and handles group downgrade.
@@ -1327,8 +1367,9 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 	return tx.Save(sub).Error
 }
 
-// PreConsumeUserSubscription pre-consumes from any active subscription total quota.
-func PreConsumeUserSubscription(requestId string, userId int, modelName string, quotaType int, amount int64) (*SubscriptionPreConsumeResult, error) {
+// PreConsumeUserSubscription pre-consumes from any active subscription that
+// covers the group the request uses.
+func PreConsumeUserSubscription(requestId string, userId int, group string, modelName string, quotaType int, amount int64) (*SubscriptionPreConsumeResult, error) {
 	if userId <= 0 {
 		return nil, errors.New("invalid userId")
 	}
@@ -1357,6 +1398,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				return err
 			}
 			returnValue.UserSubscriptionId = sub.Id
+			returnValue.AllowedGroups = sub.AllowedGroups
 			returnValue.PreConsumed = existing.PreConsumed
 			returnValue.AmountTotal = sub.AmountTotal
 			returnValue.AmountUsedBefore = sub.AmountUsed
@@ -1373,6 +1415,12 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 		}
 		if len(subs) == 0 {
 			return errors.New("no active subscription")
+		}
+		subs = slices.DeleteFunc(subs, func(sub UserSubscription) bool {
+			return !sub.AllowedGroups.Allows(group)
+		})
+		if len(subs) == 0 {
+			return fmt.Errorf("no active subscription for group %s", group)
 		}
 		for _, candidate := range subs {
 			sub := candidate
@@ -1404,6 +1452,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 						return errors.New("subscription pre-consume already refunded")
 					}
 					returnValue.UserSubscriptionId = sub.Id
+					returnValue.AllowedGroups = sub.AllowedGroups
 					returnValue.PreConsumed = dup.PreConsumed
 					returnValue.AmountTotal = sub.AmountTotal
 					returnValue.AmountUsedBefore = sub.AmountUsed
@@ -1417,6 +1466,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				return err
 			}
 			returnValue.UserSubscriptionId = sub.Id
+			returnValue.AllowedGroups = sub.AllowedGroups
 			returnValue.PreConsumed = amount
 			returnValue.AmountTotal = sub.AmountTotal
 			returnValue.AmountUsedBefore = usedBefore

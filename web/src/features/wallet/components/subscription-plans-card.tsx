@@ -480,6 +480,12 @@ export function SubscriptionPlansCard({
                           {new Date(nextResetTime * 1000).toLocaleString()}
                         </div>
                       )}
+                      {!!subscription?.allowed_groups?.length && (
+                        <div className='text-muted-foreground mt-1 break-words'>
+                          {t('Usable Groups')}:{' '}
+                          {subscription.allowed_groups.join(', ')}
+                        </div>
+                      )}
                       <div className='text-muted-foreground mt-1'>
                         {t('Total Quota')}:{' '}
                         {totalAmount > 0 ? (
@@ -546,6 +552,9 @@ export function SubscriptionPlansCard({
                 limit > 0 ? `${t('Purchase Limit')}: ${limit}` : null,
                 plan.upgrade_group
                   ? `${t('Upgrade Group')}: ${plan.upgrade_group}`
+                  : null,
+                plan.allowed_groups?.length
+                  ? `${t('Usable Groups')}: ${plan.allowed_groups.join(', ')}`
                   : null,
               ].filter(Boolean) as string[]
 
