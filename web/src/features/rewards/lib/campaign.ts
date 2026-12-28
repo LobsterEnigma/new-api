@@ -1,0 +1,186 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { t } from 'i18next'
+import { z } from 'zod'
+
+import dayjs from '@/lib/dayjs'
+import { parseTimestampFromInput } from '@/lib/format'
+
+import type { Campaign } from '../types'
+
+const maxQuota = 2147483647
+function integer(value: string, min = 1, max = maxQuota): boolean {
+  return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max
+}
+function percent(value: string): boolean {
+  return (
+    /^\d+(\.\d{1,2})?$/.test(value) && Number(value) > 0 && Number(value) <= 100
+  )
+}
+export const campaignSchema = z
+  .object({
+    title: z.string().trim(),
+    kind: z.enum(['draw', 'rebate', 'gift']),
+    enabled: z.boolean(),
+    start: z.string(),
+    end: z.string(),
+    allow: z.string(),
+    deny: z.string(),
+    cost: z.string(),
+    limit: z.string(),
+    prizes: z.array(
+      z.object({
+        name: z.string().trim(),
+        quota: z.string(),
+        percent: z.string(),
+      })
+    ),
+    threshold: z.string(),
+    mode: z.enum(['fixed', 'rate']),
+    fixed: z.string(),
+    rate: z.string(),
+  })
+  .superRefine((data, ctx) => {
+    function error(path: (string | number)[], message: string) {
+      ctx.addIssue({ code: 'custom', message, path })
+    }
+    const amountError = t('Enter a whole number from 1 to 2147483647')
+    const percentError = t('Enter 0.01 to 100 with up to two decimal places')
+    if (!data.title || [...data.title].length > 80) {
+      error(['title'], t('Enter 1–80 characters'))
+    }
+    const start = parseTimestampFromInput(data.start)
+    if (!(start > 0)) error(['start'], t('Select date'))
+    if (!(parseTimestampFromInput(data.end) > start)) {
+      error(['end'], t('End time must be after start time'))
+    }
+    for (const key of ['allow', 'deny'] as const) {
+      const value = data[key].trim()
+      if (!value) {
+        if (key === 'allow' && data.kind === 'gift') {
+          error([key], t('Specify at least one gift recipient'))
+        }
+        continue
+      }
+      const list = value.split(/[,，\s]+/)
+      if (list.length > 1000 || list.some((id) => !integer(id))) {
+        error([key], t('Enter up to 1000 positive user IDs'))
+      }
+    }
+    if (data.kind === 'draw') {
+      if (!integer(data.cost, 0)) {
+        error(['cost'], t('Enter a whole number from 0 to 2147483647'))
+      }
+      if (!integer(data.limit, 1, 1000)) {
+        error(['limit'], t('Enter a whole number from 1 to 1000'))
+      }
+      if (!data.prizes.length || data.prizes.length > 20) {
+        error(['prizes'], t('Add 1–20 prizes'))
+      }
+      let total = 0
+      data.prizes.forEach((p, i) => {
+        if (!p.name || [...p.name].length > 40) {
+          error(['prizes', i, 'name'], t('Enter 1–40 characters'))
+        }
+        if (!integer(p.quota)) error(['prizes', i, 'quota'], amountError)
+        if (!percent(p.percent)) error(['prizes', i, 'percent'], percentError)
+        else total += basisPoints(p.percent)
+      })
+      if (total > 10000) {
+        error(
+          ['prizes', data.prizes.length - 1, 'percent'],
+          t('Total probability cannot exceed 100%')
+        )
+      }
+      return
+    }
+    if (data.kind === 'rebate') {
+      if (!integer(data.threshold)) error(['threshold'], amountError)
+      if (data.mode === 'rate') {
+        if (!percent(data.rate)) error(['rate'], percentError)
+        return
+      }
+    }
+    if (!integer(data.fixed)) error(['fixed'], amountError)
+  })
+export type CampaignForm = z.infer<typeof campaignSchema>
+export const emptyPrize = { name: '', quota: '', percent: '' }
+export function campaignDefaults(c?: Campaign): CampaignForm {
+  const start = c ? dayjs.unix(c.start_at) : dayjs().startOf('minute')
+  const end = c ? dayjs.unix(c.end_at) : start.add(7, 'day')
+  return {
+    title: c?.title ?? '',
+    enabled: c?.enabled ?? true,
+    kind: c?.kind ?? 'draw',
+    start: start.format('YYYY-MM-DDTHH:mm:ss'),
+    end: end.format('YYYY-MM-DDTHH:mm:ss'),
+    allow: c?.allow_users?.join(', ') ?? '',
+    deny: c?.deny_users?.join(', ') ?? '',
+    cost: String(c?.cost ?? 0),
+    limit: String(c?.draw_limit ?? 1),
+    prizes: c?.prizes?.map((p) => ({
+      name: p.name,
+      quota: String(p.quota),
+      percent: String((p.bps ?? 0) / 100),
+    })) ?? [emptyPrize],
+    threshold: String(c?.threshold || ''),
+    mode: c?.rate_bps ? 'rate' : 'fixed',
+    fixed: String(c?.fixed || ''),
+    rate: c?.rate_bps ? String(c.rate_bps / 100) : '',
+  }
+}
+function ids(value: string): number[] {
+  return value.trim()
+    ? value
+        .trim()
+        .split(/[,，\s]+/)
+        .map(Number)
+    : []
+}
+export function basisPoints(percent: string): number {
+  return Math.round(Number(percent) * 100)
+}
+export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
+  const draw = data.kind === 'draw'
+  const rebate = data.kind === 'rebate'
+  const rate = rebate && data.mode === 'rate'
+  return {
+    id: c?.id ?? 0,
+    version: c?.version ?? 0,
+    title: data.title,
+    enabled: data.enabled,
+    kind: data.kind,
+    start_at: parseTimestampFromInput(data.start),
+    end_at: parseTimestampFromInput(data.end),
+    allow_users: ids(data.allow),
+    deny_users: ids(data.deny),
+    cost: draw ? Number(data.cost) : 0,
+    draw_limit: draw ? Number(data.limit) : Number(data.kind === 'gift'),
+    prizes: draw
+      ? data.prizes.map((p) => ({
+          name: p.name,
+          quota: Number(p.quota),
+          bps: basisPoints(p.percent),
+        }))
+      : [],
+    threshold: rebate ? Number(data.threshold) : 0,
+    fixed: draw || rate ? 0 : Number(data.fixed),
+    rate_bps: rate ? basisPoints(data.rate) : 0,
+  }
+}

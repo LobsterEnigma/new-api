@@ -1,0 +1,301 @@
+package controller
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func setupRewards(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := setupSubscriptionGroupTest(t)
+	tables := []any{&model.RewardCampaign{}, &model.RewardEntry{}, &model.RewardRevision{}}
+	require.NoError(t, db.AutoMigrate(tables...))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
+	for i := 1; i <= 3; i++ {
+		require.NoError(t, db.Create(&model.User{Id: i, Username: fmt.Sprintf("reader%d", i), AffCode: fmt.Sprintf("rw%d", i), Quota: 100, Status: common.UserStatusEnabled}).Error)
+	}
+	return db
+}
+
+func drawConfig() string {
+	now := common.GetTimestamp()
+	return fmt.Sprintf(`{"title":"Daily", "kind":"draw","enabled":true,"start_at":%d,"end_at":%d,"allow_users":[1,2],"deny_users":[2],"cost":10,"draw_limit":2,"prizes":[{"name":"Gold","quota":50,"bps":10000}]}`, now-60, now+3600)
+}
+
+func TestRewardConfig(t *testing.T) {
+	db := setupRewards(t)
+	save := func(body string) map[string]any { return callSubscriptionHandler(t, CreateReward, 1, 0, body) }
+	body := drawConfig()
+	for _, bad := range []string{`"cost":-1`, `"draw_limit":0`, `"prizes":[{"name":"X","quota":50,"bps":10001}]`, `"prizes":[{"name":"X","quota":50,"bps":7000},{"name":"Y","quota":50,"bps":3001}]`, `"allow_users":[0]`, `"end_at":1`, `"kind":"other"`} {
+		assert.Equal(t, false, save(body[:len(body)-1] + "," + bad + "}")["success"], bad)
+	}
+	response := save(body)
+	require.Equal(t, true, response["success"], response)
+	data := response["data"].(map[string]any)
+	id := int(data["id"].(float64))
+	require.Equal(t, float64(1), data["version"])
+	var c model.RewardCampaign
+	require.NoError(t, db.First(&c, id).Error)
+	assert.True(t, c.Eligible(1))
+	assert.False(t, c.Eligible(2))
+	assert.False(t, c.Eligible(3))
+	update := body[:len(body)-1] + `,"version":1,"enabled":false}`
+	require.Equal(t, true, callSubscriptionHandler(t, UpdateReward, 1, id, update)["success"])
+	assert.Equal(t, false, callSubscriptionHandler(t, UpdateReward, 1, id, update)["success"])
+	var n int64
+	require.NoError(t, db.Model(&model.RewardRevision{}).Count(&n).Error)
+	assert.Equal(t, int64(2), n)
+}
+
+func TestRewardDraw(t *testing.T) {
+	db := setupRewards(t)
+	setup := callSubscriptionHandler(t, CreateReward, 1, 0, drawConfig())
+	require.Equal(t, true, setup["success"], setup)
+	id := int(setup["data"].(map[string]any)["id"].(float64))
+	play := func(uid, version, index int) map[string]any {
+		return callSubscriptionHandler(t, DrawReward, uid, id, fmt.Sprintf(`{"version":%d,"request_id":"3a73ca76-6ad0-4af8-b97c-%012d"}`, version, index))
+	}
+	for _, uid := range []int{2, 3} {
+		assert.Equal(t, false, play(uid, 1, 1)["success"])
+	}
+	assert.Equal(t, false, play(1, 2, 1)["success"])
+	first := play(1, 1, 1)
+	require.Equal(t, true, first["success"], first)
+	assert.Equal(t, first, play(1, 1, 1))
+	assert.Equal(t, true, play(1, 1, 2)["success"])
+	assert.Equal(t, false, play(1, 1, 3)["success"])
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 180, user.Quota)
+	var n int64
+	require.NoError(t, db.Model(&model.RewardEntry{}).Count(&n).Error)
+	assert.Equal(t, int64(2), n)
+	for _, uid := range []int{1, 2, 3} {
+		resp := callSubscriptionHandler(t, MyRewards, uid, 0, ``)
+		require.Equal(t, true, resp["success"], resp)
+		data := resp["data"].(map[string]any)
+		encoded, err := common.Marshal(data)
+		require.NoError(t, err)
+		for _, field := range []string{"bps\"", "alias", "recent", "allow_users", "deny_users", "user_id", "reader", "participants", "request_id"} {
+			assert.NotContains(t, string(encoded), `"`+field)
+		}
+		if uid == 1 {
+			assert.Len(t, data["history"], 2)
+			assert.Len(t, data["campaigns"], 1)
+		} else {
+			assert.Empty(t, data["history"])
+			assert.Empty(t, data["campaigns"])
+		}
+	}
+	admin := callSubscriptionHandler(t, AdminRewards, 1, 0, ``)["data"].(map[string]any)
+	assert.Empty(t, admin["history"])
+	assert.Contains(t, fmt.Sprint(admin["campaigns"]), "bps:10000")
+}
+
+func TestRewardDrawBatchWithoutRedis(t *testing.T) {
+	db := setupRewards(t)
+	batch, redis := common.BatchUpdateEnabled, common.RedisEnabled
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.RedisEnabled = batch, redis })
+	common.BatchUpdateEnabled, common.RedisEnabled = false, false
+
+	now := common.GetTimestamp()
+	r := model.RewardCampaign{Kind: model.RewardDraw, StartAt: now - 60, EndAt: now + 3600, Enabled: true,
+		RewardTerms: model.RewardTerms{Title: "Daily", Cost: 10, DrawLimit: 2, Prizes: []model.RewardPrize{{Name: "Gold", Quota: 50, BPS: 10000}}}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 1))
+	key := common.GetUUID()
+	first, err := model.DrawReward(1, r.ID, r.Version, key)
+	require.NoError(t, err)
+
+	common.BatchUpdateEnabled = true
+	replay, err := model.DrawReward(1, r.ID, r.Version, key)
+	require.NoError(t, err)
+	assert.Equal(t, first, replay)
+	rejected, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID())
+	assert.Equal(t, common.NewMessage("Reward unavailable"), err)
+	assert.Zero(t, rejected)
+	var entries []model.RewardEntry
+	require.NoError(t, db.Find(&entries).Error)
+	assert.Equal(t, []model.RewardEntry{first}, entries)
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 140, user.Quota)
+
+	r.Cost = 0
+	require.NoError(t, model.SaveRewardCampaign(&r, 1))
+	free, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID())
+	require.NoError(t, err)
+	assert.Equal(t, 2, free.Attempt)
+	assert.Zero(t, free.Cost)
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 190, user.Quota)
+}
+
+// The complete response for an eligible viewer, and the admin configuration,
+// must be invariant under another person's activity in the same draw.
+func TestRewardDrawPrivacy(t *testing.T) {
+	setupRewards(t)
+	now := common.GetTimestamp()
+	r := model.RewardCampaign{Kind: model.RewardDraw, StartAt: now - 60, EndAt: now + 3600, Enabled: true,
+		RewardTerms: model.RewardTerms{Title: "Shared draw", DrawLimit: 2, Prizes: []model.RewardPrize{{Name: "Gold", Quota: 5, BPS: 10000}}}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 3))
+	view := func(uid int) map[string]any {
+		resp := callSubscriptionHandler(t, MyRewards, uid, 0, "")
+		require.Equal(t, true, resp["success"])
+		return resp["data"].(map[string]any)
+	}
+	admin := func() map[string]any { return callSubscriptionHandler(t, AdminRewards, 3, 0, "") }
+	before, config := view(2), admin()
+	require.Len(t, before["campaigns"], 1)
+	require.Empty(t, before["history"])
+	for _, uid := range []int{1, 2, 1} {
+		other := 3 - uid
+		unchanged := view(other)
+		body := fmt.Sprintf(`{"version":1,"request_id":%q}`, common.GetUUID())
+		resp := callSubscriptionHandler(t, DrawReward, uid, r.ID, body)
+		require.Equal(t, true, resp["success"], resp)
+		entry := resp["data"].(map[string]any)
+		require.Equal(t, unchanged, view(other))
+		require.Equal(t, config, admin())
+		history := view(uid)["history"].([]any)
+		require.Equal(t, history[0], entry)
+		assert.Equal(t, float64(len(history)), entry["id"], "ids must be local to each user and campaign")
+		for _, key := range []string{"user_id", "username", "alias", "participants", "total", "request_id", "bps"} {
+			assert.NotContains(t, entry, key)
+		}
+	}
+}
+
+func TestRewardRebate(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	end := common.GetTimestamp() - 120
+	start := end - 1000
+	makeRebate := func(threshold, fixed, rate int) model.RewardCampaign {
+		r := model.RewardCampaign{Kind: "rebate", StartAt: start, EndAt: end, Enabled: true, RewardTerms: model.RewardTerms{Title: "Week", Threshold: threshold, Fixed: fixed, RateBPS: rate, AllowUsers: []int{1, 2}, DenyUsers: []int{2}}}
+		require.NoError(t, model.SaveRewardCampaign(&r, 1))
+		return r
+	}
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 1, CreatedAt: start - 1, Type: model.LogTypeConsume, Quota: 500},
+		{UserId: 1, CreatedAt: start, Type: model.LogTypeConsume, Quota: 110},
+		{UserId: 1, CreatedAt: start + 1, Type: model.LogTypeRefund, Quota: 30},
+		{UserId: 1, CreatedAt: start + 2, Type: model.LogTypeTopup, Quota: 500},
+		{UserId: 1, CreatedAt: end - 1, Type: model.LogTypeConsume, Quota: 500, Other: `{"is_task":true}`},
+		{UserId: 1, CreatedAt: end, Type: model.LogTypeConsume, Quota: 500},
+		{UserId: 2, CreatedAt: start, Type: model.LogTypeConsume, Quota: 500},
+		{UserId: 3, CreatedAt: start, Type: model.LogTypeConsume, Quota: 500},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Task{{UserId: 1, Quota: 20, Status: model.TaskStatusSuccess, FinishTime: end - 1}, {UserId: 1, Quota: 400, Status: model.TaskStatusInProgress, SubmitTime: start}, {UserId: 1, Quota: 400, Status: model.TaskStatusFailure, FinishTime: end - 1}}).Error)
+	a := makeRebate(100, 0, 1250)
+	makeRebate(99, 42, 0)
+	makeRebate(101, 55, 0)
+	a.RateBPS = 9000
+	require.Error(t, model.SaveRewardCampaign(&a, 1))
+	views, _, err := model.PersonalRewards(1)
+	require.NoError(t, err)
+	require.Len(t, views, 3)
+	assert.Equal(t, 100, views[0].Spend)
+	for range 2 {
+		require.NoError(t, model.SettleDueRewards())
+	}
+	var users []model.User
+	require.NoError(t, db.Order("id").Find(&users).Error)
+	require.Len(t, users, 3)
+	assert.Equal(t, 154, users[0].Quota)
+	assert.Equal(t, 100, users[1].Quota)
+	assert.Equal(t, 100, users[2].Quota)
+	var entries []model.RewardEntry
+	require.NoError(t, db.Find(&entries).Error)
+	require.Len(t, entries, 2)
+	for _, e := range entries {
+		assert.Equal(t, 1, e.UserID)
+		assert.Equal(t, 100, e.Spend)
+	}
+	var done int64
+	require.NoError(t, db.Model(&model.RewardCampaign{}).Where("settled = ?", true).Count(&done).Error)
+	assert.Equal(t, int64(3), done)
+}
+
+func TestRewardRebateTaskCompletionTime(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	end := common.GetTimestamp() - 120
+	start := end - 1000
+	r := model.RewardCampaign{Kind: model.RewardRebate, StartAt: start, EndAt: end, Enabled: true,
+		RewardTerms: model.RewardTerms{Title: "Task rebate", Threshold: 1, RateBPS: 10000}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 1))
+	require.NoError(t, db.Create(&[]model.Task{
+		{UserId: 1, Quota: 10, Status: model.TaskStatusSuccess, FinishTime: 0, UpdatedAt: start},
+		{UserId: 1, Quota: 100, Status: model.TaskStatusSuccess, FinishTime: 0, UpdatedAt: start - 1},
+		{UserId: 1, Quota: 100, Status: model.TaskStatusSuccess, FinishTime: 0, UpdatedAt: end},
+		{UserId: 1, Quota: 100, Status: model.TaskStatusFailure, FinishTime: 0, UpdatedAt: start},
+		{UserId: 1, Quota: 30, Status: model.TaskStatusSuccess, FinishTime: start, UpdatedAt: end},
+		{UserId: 1, Quota: 100, Status: model.TaskStatusSuccess, FinishTime: start - 1, UpdatedAt: start},
+		{UserId: 1, Quota: 100, Status: model.TaskStatusSuccess, FinishTime: end, UpdatedAt: start},
+	}).Error)
+	// Omit the column to persist SQL NULL rather than Go's zero value.
+	require.NoError(t, db.Omit("FinishTime").Create(&model.Task{UserId: 1, Quota: 20, Status: model.TaskStatusSuccess, UpdatedAt: end - 1}).Error)
+
+	views, _, err := model.PersonalRewards(1)
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.Equal(t, 60, views[0].Spend)
+	require.NoError(t, model.SettleDueRewards())
+	var entry model.RewardEntry
+	require.NoError(t, db.Where("campaign_id = ? AND user_id = ?", r.ID, 1).First(&entry).Error)
+	assert.Equal(t, 60, entry.Spend)
+	assert.Equal(t, 60, entry.Reward)
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 160, user.Quota)
+}
+
+func TestRewardWalletAndGift(t *testing.T) {
+	db := setupRewards(t)
+	r := model.RewardCampaign{Kind: "draw", StartAt: common.GetTimestamp() - 5, EndAt: common.GetTimestamp() + 3600, Enabled: true, RewardTerms: model.RewardTerms{Title: "Fee", DrawLimit: 1, Prizes: []model.RewardPrize{{Name: "A", Quota: 1, BPS: 5000}, {Name: "B", Quota: 50, BPS: 5000}}, Cost: 101}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 1))
+	_, err := model.DrawReward(1, r.ID, 1, common.GetUUID())
+	require.Error(t, err)
+	r.Cost = 0
+	require.NoError(t, model.SaveRewardCampaign(&r, 1))
+	_, err = model.DrawReward(1, r.ID, 1, common.GetUUID())
+	require.Error(t, err)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", common.MaxWalletQuota-2).Error)
+	// Even a potentially overflowing payout must stop the draw before selection.
+	require.Error(t, r.CheckWallet(common.MaxWalletQuota-2))
+	_, err = model.DrawReward(1, r.ID, 2, common.GetUUID())
+	require.Error(t, err)
+	var n int64
+	require.NoError(t, db.Model(&model.RewardEntry{}).Count(&n).Error)
+	assert.Zero(t, n)
+	key := common.GetUUID()
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, e := model.DrawReward(2, r.ID, 2, key); results <- e }()
+	}
+	require.NoError(t, <-results)
+	require.NoError(t, <-results)
+	require.NoError(t, db.Model(&model.RewardEntry{}).Count(&n).Error)
+	assert.Equal(t, int64(1), n)
+	g := model.RewardCampaign{Kind: "gift", StartAt: r.StartAt, EndAt: r.EndAt, Enabled: true, RewardTerms: model.RewardTerms{Title: "Bonus", Fixed: 10}}
+	require.Error(t, model.SaveRewardCampaign(&g, 1))
+	g.AllowUsers = []int{3}
+	require.NoError(t, model.SaveRewardCampaign(&g, 1))
+	_, err = model.DrawReward(2, g.ID, 1, common.GetUUID())
+	require.Error(t, err)
+	entry, err := model.DrawReward(3, g.ID, 1, common.GetUUID())
+	require.NoError(t, err)
+	assert.Equal(t, 10, entry.Reward)
+	assert.Zero(t, entry.Cost)
+	_, err = model.DrawReward(3, g.ID, 1, common.GetUUID())
+	require.Error(t, err)
+	var u model.User
+	require.NoError(t, db.First(&u, 3).Error)
+	assert.Equal(t, 110, u.Quota)
+}

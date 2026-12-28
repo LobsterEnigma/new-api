@@ -1,0 +1,192 @@
+package model
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+)
+
+const (
+	RewardDraw   = "draw"
+	RewardGift   = "gift"
+	RewardRebate = "rebate"
+)
+
+type RewardPrize struct {
+	Name  string `json:"name"`
+	Quota int    `json:"quota"`
+	BPS   int    `json:"bps,omitempty"`
+}
+
+type RewardTerms struct {
+	Title      string        `json:"title"`
+	AllowUsers []int         `json:"allow_users"`
+	DenyUsers  []int         `json:"deny_users"`
+	Cost       int           `json:"cost"`
+	DrawLimit  int           `json:"draw_limit"`
+	Prizes     []RewardPrize `json:"prizes"`
+	Threshold  int           `json:"threshold"`
+	Fixed      int           `json:"fixed"`
+	RateBPS    int           `json:"rate_bps"`
+}
+
+type RewardCampaign struct {
+	ID          int    `json:"id" gorm:"primaryKey"`
+	Version     int    `json:"version"`
+	Kind        string `json:"kind" gorm:"type:varchar(16);index:idx_reward_due"`
+	Enabled     bool   `json:"enabled"`
+	StartAt     int64  `json:"start_at" gorm:"type:bigint"`
+	EndAt       int64  `json:"end_at" gorm:"type:bigint;index:idx_reward_due"`
+	Settled     bool   `json:"settled"`
+	Rules       string `json:"-" gorm:"type:text;not null"`
+	RewardTerms `gorm:"-"`
+}
+
+// Keep immutable rule versions for reviewing a draw after a campaign changes.
+type RewardRevision struct {
+	ID         int `gorm:"primaryKey"`
+	CampaignID int `gorm:"uniqueIndex:idx_reward_revision"`
+	Version    int `gorm:"uniqueIndex:idx_reward_revision"`
+	AdminID    int
+	CreatedAt  int64
+	Snapshot   string `gorm:"type:text;not null"`
+}
+
+type RewardEntry struct {
+	ID         int    `json:"-" gorm:"primaryKey"`
+	CampaignID int    `json:"campaign_id" gorm:"uniqueIndex:idx_reward_attempt;uniqueIndex:idx_reward_request"`
+	Version    int    `json:"version"`
+	UserID     int    `json:"-" gorm:"index;uniqueIndex:idx_reward_attempt;uniqueIndex:idx_reward_request"`
+	Attempt    int    `json:"id" gorm:"uniqueIndex:idx_reward_attempt"`
+	RequestID  string `json:"-" gorm:"type:varchar(64);uniqueIndex:idx_reward_request"`
+	Kind       string `json:"kind" gorm:"type:varchar(16)"`
+	Title      string `json:"title" gorm:"type:varchar(80)"`
+	Prize      string `json:"prize" gorm:"type:varchar(40)"`
+	Cost       int    `json:"cost" gorm:"type:bigint"`
+	Reward     int    `json:"reward" gorm:"type:bigint"`
+	Spend      int    `json:"spend" gorm:"type:bigint"`
+	CreatedAt  int64  `json:"created_at" gorm:"type:bigint"`
+}
+
+func (r *RewardCampaign) AfterFind(_ *gorm.DB) error {
+	var terms *RewardTerms
+	if err := common.UnmarshalJsonStr(r.Rules, &terms); err != nil {
+		return err
+	}
+	if terms == nil || terms.Title == "" {
+		return common.NewMessage("Invalid reward rules")
+	}
+	r.RewardTerms = *terms
+	return nil
+}
+
+func (r *RewardCampaign) Eligible(uid int) bool {
+	if uid <= 0 || slices.Contains(r.DenyUsers, uid) {
+		return false
+	}
+	return (len(r.AllowUsers) == 0 && r.Kind != RewardGift) || slices.Contains(r.AllowUsers, uid)
+}
+
+func (r *RewardCampaign) normalize() error {
+	invalid := common.NewMessage("Invalid reward rules")
+	r.Title = strings.TrimSpace(r.Title)
+	if r.Title == "" || utf8.RuneCountInString(r.Title) > 80 || r.StartAt <= 0 || r.EndAt <= r.StartAt || r.EndAt > 253402300799 {
+		return invalid
+	}
+	for _, ids := range [][]int{r.AllowUsers, r.DenyUsers} {
+		if len(ids) > 1000 {
+			return invalid
+		}
+		for _, id := range ids {
+			if id <= 0 || id > common.MaxWalletQuota {
+				return invalid
+			}
+		}
+	}
+	if r.AllowUsers == nil {
+		r.AllowUsers = []int{}
+	}
+	if r.DenyUsers == nil {
+		r.DenyUsers = []int{}
+	}
+	if r.Prizes == nil {
+		r.Prizes = []RewardPrize{}
+	}
+	switch r.Kind {
+	case RewardDraw:
+		if r.DrawLimit < 1 || r.DrawLimit > 1000 || r.Cost < 0 || r.Cost > math.MaxInt32 || len(r.Prizes) < 1 || len(r.Prizes) > 20 {
+			return invalid
+		}
+		total := 0
+		for i := range r.Prizes {
+			p := &r.Prizes[i]
+			p.Name = strings.TrimSpace(p.Name)
+			if p.Name == "" || utf8.RuneCountInString(p.Name) > 40 || p.Quota <= 0 || p.Quota > math.MaxInt32 || p.BPS < 1 || p.BPS > 10000-total {
+				return invalid
+			}
+			total += p.BPS
+		}
+		r.Fixed, r.Threshold, r.RateBPS = 0, 0, 0
+	case RewardGift:
+		if len(r.AllowUsers) == 0 || r.Fixed < 1 || r.Fixed > math.MaxInt32 || r.Cost != 0 {
+			return invalid
+		}
+		r.Threshold, r.RateBPS, r.DrawLimit, r.Prizes = 0, 0, 1, []RewardPrize{}
+	case RewardRebate:
+		if r.Threshold < 1 || r.Threshold > math.MaxInt32 || r.Fixed < 0 || r.Fixed > math.MaxInt32 || r.RateBPS < 0 || r.RateBPS > 10000 || (r.Fixed == 0) == (r.RateBPS == 0) || r.Cost != 0 {
+			return invalid
+		}
+		r.DrawLimit, r.Prizes = 0, []RewardPrize{}
+	default:
+		return invalid
+	}
+	encoded, err := common.Marshal(r.RewardTerms)
+	r.Rules = string(encoded)
+	return err
+}
+
+func SaveRewardCampaign(r *RewardCampaign, adminID int) error {
+	if err := r.normalize(); err != nil {
+		return err
+	}
+	if r.Kind == RewardRebate && r.Enabled && !common.LogConsumeEnabled {
+		return common.NewMessage("Consumption logging is required for rebates")
+	}
+	r.Settled = false
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if r.ID == 0 {
+			r.Version = 1
+			if err := tx.Create(r).Error; err != nil {
+				return err
+			}
+		} else {
+			var old RewardCampaign
+			if err := lockForUpdate(tx).First(&old, r.ID).Error; err != nil {
+				return err
+			}
+			if old.Version != r.Version || old.Kind != r.Kind || old.Settled {
+				return common.NewMessage("Reward rules changed. Refresh and try again.")
+			}
+			if old.Kind == RewardRebate && common.GetTimestamp() >= old.StartAt && (old.StartAt != r.StartAt || old.EndAt != r.EndAt || old.Rules != r.Rules) {
+				return common.NewMessage("Rebate terms are locked after the start")
+			}
+			r.Version++
+			result := tx.Model(&RewardCampaign{}).Where("id = ? AND version = ? AND settled = ?", r.ID, old.Version, false).Updates(map[string]any{"version": r.Version, "start_at": r.StartAt, "end_at": r.EndAt, "rules": r.Rules, "enabled": r.Enabled})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return common.NewMessage("Reward rules changed. Refresh and try again.")
+			}
+		}
+		data, err := common.Marshal(r)
+		if err != nil {
+			return err
+		}
+		return tx.Create(&RewardRevision{CampaignID: r.ID, Version: r.Version, AdminID: adminID, Snapshot: string(data), CreatedAt: common.GetTimestamp()}).Error
+	})
+}

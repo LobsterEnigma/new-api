@@ -1,0 +1,50 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+export type Campaign = {
+  id: number
+  version: number
+  title: string
+  kind: 'draw' | 'gift' | 'rebate'
+  enabled: boolean
+  start_at: number
+  end_at: number
+  allow_users?: number[]
+  deny_users?: number[]
+  cost: number
+  draw_limit: number
+  prizes: { name: string; quota: number; bps?: number }[]
+  threshold: number
+  fixed: number
+  rate_bps: number
+  used?: number
+  spend?: number
+  settled?: boolean
+}
+export type Entry = {
+  id: number
+  campaign_id: number
+  title: string
+  kind: Campaign['kind']
+  prize: string
+  cost: number
+  reward: number
+  created_at: number
+  spend: number
+}
+export type Rewards = { campaigns: Campaign[]; history: Entry[] }
