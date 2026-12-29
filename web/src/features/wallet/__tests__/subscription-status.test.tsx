@@ -86,6 +86,7 @@ it('labels an exhausted subscription as used up without losing the next reset or
   renderWallet({ next_reset_time: Math.floor(Date.now() / 1000) + 3600 })
   expect(await screen.findByText('已使用 100%')).toBeVisible()
   expect(screen.getByText('已用完')).toBeVisible()
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   expect(screen.queryByText('生效')).not.toBeInTheDocument()
   expect(screen.queryByText('已过期')).not.toBeInTheDocument()
   expect(screen.getByText(/下一次重置/)).toBeVisible()
@@ -114,6 +115,7 @@ it('uses the displayed records for totals when the active query still shows pre-
   records[0].subscription.amount_used = 0
   fireEvent.click(screen.getByRole('button', { name: '刷新' }))
   expect(await screen.findByText('生效')).toBeVisible()
+  expect(screen.getByRole('progressbar')).toBeVisible()
   expect(screen.queryByText('已用完')).not.toBeInTheDocument()
   expect(screen.getByText('1 活跃')).toBeVisible()
 })
@@ -171,6 +173,12 @@ it.each([
   async (label, fields) => {
     renderWallet(fields)
     expect(await screen.findByText(label)).toBeVisible()
+    if (label === '生效') {
+      // A remaining unit still counts even when the percentage rounds to 100%.
+      expect(screen.getByRole('progressbar')).toBeVisible()
+    } else {
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    }
     if (label !== '已用完') {
       expect(screen.queryByText('已用完')).not.toBeInTheDocument()
     }
