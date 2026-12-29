@@ -28,11 +28,18 @@ export type Campaign = {
   deny_users?: number[]
   cost: number
   draw_limit: number
+  draw_threshold?: number
+  free_threshold?: number
+  free_limit?: number
   prizes: { name: string; quota: number; bps?: number }[]
   threshold: number
+  rebate_cap?: number
+  spend_groups?: string[]
   fixed: number
   rate_bps: number
   used?: number
+  free_used?: number
+  effective_cost?: number
   spend?: number
   settled?: boolean
 }

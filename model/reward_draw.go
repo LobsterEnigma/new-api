@@ -36,9 +36,56 @@ func (r *RewardCampaign) prizeFor(ticket int) RewardPrize {
 	return RewardPrize{}
 }
 
-// Only campaign version and idempotency key come from the client. A changed
-// price or prize pool requires fresh consent. Replays return the first result.
-func DrawReward(uid, id, version int, requestID string) (RewardEntry, error) {
+// Only a zero-price draw with a positive qualifying spend is an earned
+// waiver. Earlier always-free versions never consume the earned allowance.
+func (r *RewardCampaign) drawQuote(db *gorm.DB, uid, spend int) (int, int64, error) {
+	if r.FreeThreshold == 0 {
+		return r.Cost, 0, nil
+	}
+	var used int64
+	if err := db.Model(&RewardEntry{}).Where("campaign_id = ? AND user_id = ? AND cost = 0 AND spend > 0", r.ID, uid).Count(&used).Error; err != nil {
+		return 0, 0, err
+	}
+	if spend >= r.FreeThreshold && (r.FreeLimit == 0 || used < int64(r.FreeLimit)) {
+		return 0, used, nil
+	}
+	return r.Cost, used, nil
+}
+
+// Recompute on the locked campaign. The submitted price records consent,
+// never the amount to charge. A missing quote is safe only for static prices.
+func (r *RewardCampaign) confirmPrice(tx *gorm.DB, uid int, expected *int) (int, error) {
+	spend := 0
+	if r.tracksSpend() {
+		if !common.LogConsumeEnabled {
+			return 0, common.NewMessage("Reward unavailable")
+		}
+		totals, err := r.netSpend(tx, []int{uid})
+		if err != nil {
+			return 0, err
+		}
+		spend = totals[uid]
+		if spend < r.DrawThreshold {
+			return 0, common.NewMessage("Draw spend threshold not reached")
+		}
+	}
+	cost, _, err := r.drawQuote(tx, uid, spend)
+	if err != nil {
+		return 0, err
+	}
+	if (expected == nil && r.FreeThreshold > 0) || (expected != nil && *expected != cost) {
+		return 0, common.NewMessage("Reward rules changed. Refresh and try again.")
+	}
+	// The caller checks wallet headroom and reserves only this effective price.
+	r.Cost = cost
+	if r.FreeThreshold > 0 && cost == 0 {
+		return spend, nil
+	}
+	return 0, nil
+}
+
+// Replays return the first result before reevaluating time, fees or spend.
+func DrawReward(uid, id, version int, requestID string, expectedCost *int) (RewardEntry, error) {
 	var entry RewardEntry
 	key, err := uuid.Parse(requestID)
 	if err != nil || key == uuid.Nil || id <= 0 || uid <= 0 || version <= 0 {
@@ -72,10 +119,6 @@ func DrawReward(uid, id, version int, requestID string) (RewardEntry, error) {
 		if err := r.normalize(); err != nil {
 			return err
 		}
-		// Pending batch debits are not reflected in SQL, even under a row lock.
-		if r.Cost > 0 && common.BatchUpdateEnabled && !common.RedisEnabled {
-			return common.NewMessage("Reward unavailable")
-		}
 		var user User
 		if err := lockForUpdate(tx).Select("id", "quota", "status").First(&user, uid).Error; err != nil {
 			return err
@@ -91,10 +134,18 @@ func DrawReward(uid, id, version int, requestID string) (RewardEntry, error) {
 		if count >= int64(r.DrawLimit) {
 			return common.NewMessage("Participation limit reached")
 		}
+		waiverSpend, err := r.confirmPrice(tx, uid, expectedCost)
+		if err != nil {
+			return err
+		}
+		// Pending batch debits are not reflected in SQL, even under a row lock.
+		if r.Cost > 0 && common.BatchUpdateEnabled && !common.RedisEnabled {
+			return common.NewMessage("Reward unavailable")
+		}
 		if err := r.CheckWallet(user.Quota); err != nil {
 			return err
 		}
-		entry = RewardEntry{CampaignID: id, Version: r.Version, UserID: uid, Attempt: int(count) + 1, RequestID: requestID, Kind: r.Kind, Title: r.Title, CreatedAt: now, Cost: r.Cost, Reward: r.Fixed}
+		entry = RewardEntry{CampaignID: id, Version: r.Version, UserID: uid, Attempt: int(count) + 1, RequestID: requestID, Kind: r.Kind, Title: r.Title, CreatedAt: now, Cost: r.Cost, Reward: r.Fixed, Spend: waiverSpend}
 		if r.Kind == RewardDraw {
 			ticket, err := rand.Int(rand.Reader, big.NewInt(10000))
 			if err != nil {

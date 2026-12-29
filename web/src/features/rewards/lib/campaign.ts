@@ -44,6 +44,9 @@ export const campaignSchema = z
     deny: z.string(),
     cost: z.string(),
     limit: z.string(),
+    drawThreshold: z.string(),
+    freeThreshold: z.string(),
+    freeLimit: z.string(),
     prizes: z.array(
       z.object({
         name: z.string().trim(),
@@ -52,6 +55,8 @@ export const campaignSchema = z
       })
     ),
     threshold: z.string(),
+    rebateCap: z.string(),
+    spendGroups: z.array(z.string().trim()),
     mode: z.enum(['fixed', 'rate']),
     fixed: z.string(),
     rate: z.string(),
@@ -83,7 +88,52 @@ export const campaignSchema = z
         error([key], t('Enter up to 1000 positive user IDs'))
       }
     }
+    if (
+      data.kind === 'rebate' ||
+      (data.kind === 'draw' &&
+        (Number(data.drawThreshold) > 0 || Number(data.freeThreshold) > 0))
+    ) {
+      const groups = data.spendGroups
+      if (
+        groups.length > 100 ||
+        new Set(groups).size !== groups.length ||
+        groups.some(
+          (name) => !name || name.includes('\0') || [...name].length > 64
+        )
+      ) {
+        error(
+          ['spendGroups'],
+          t('Select up to 100 unique groups with names of 1–64 characters')
+        )
+      }
+    }
     if (data.kind === 'draw') {
+      for (const key of ['drawThreshold', 'freeThreshold'] as const) {
+        if (data[key] && !integer(data[key], 0)) {
+          error([key], t('Enter a whole number from 0 to 2147483647'))
+        }
+      }
+      if (Number(data.freeThreshold) > 0) {
+        if (Number(data.cost) === 0) {
+          error(
+            ['freeThreshold'],
+            t('Set a positive cost per draw to offer free draws based on spend')
+          )
+        } else if (Number(data.freeThreshold) < Number(data.drawThreshold)) {
+          error(
+            ['freeThreshold'],
+            t(
+              'The free draw threshold cannot be lower than the entry threshold'
+            )
+          )
+        }
+        if (data.freeLimit && !integer(data.freeLimit, 0, Number(data.limit))) {
+          error(
+            ['freeLimit'],
+            t('Enter a whole number from 0 to the draw limit per user')
+          )
+        }
+      }
       if (!integer(data.cost, 0)) {
         error(['cost'], t('Enter a whole number from 0 to 2147483647'))
       }
@@ -111,6 +161,9 @@ export const campaignSchema = z
       return
     }
     if (data.kind === 'rebate') {
+      if (data.rebateCap && !integer(data.rebateCap, 0)) {
+        error(['rebateCap'], t('Enter a whole number from 0 to 2147483647'))
+      }
       if (!integer(data.threshold)) error(['threshold'], amountError)
       if (data.mode === 'rate') {
         if (!percent(data.rate)) error(['rate'], percentError)
@@ -134,12 +187,17 @@ export function campaignDefaults(c?: Campaign): CampaignForm {
     deny: c?.deny_users?.join(', ') ?? '',
     cost: String(c?.cost ?? 0),
     limit: String(c?.draw_limit ?? 1),
+    drawThreshold: String(c?.draw_threshold || ''),
+    freeThreshold: String(c?.free_threshold || ''),
+    freeLimit: String(c?.free_limit || ''),
     prizes: c?.prizes?.map((p) => ({
       name: p.name,
       quota: String(p.quota),
       percent: String((p.bps ?? 0) / 100),
     })) ?? [emptyPrize],
     threshold: String(c?.threshold || ''),
+    rebateCap: String(c?.rebate_cap || ''),
+    spendGroups: c?.spend_groups ?? [],
     mode: c?.rate_bps ? 'rate' : 'fixed',
     fixed: String(c?.fixed || ''),
     rate: c?.rate_bps ? String(c.rate_bps / 100) : '',
@@ -160,6 +218,10 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
   const draw = data.kind === 'draw'
   const rebate = data.kind === 'rebate'
   const rate = rebate && data.mode === 'rate'
+  const drawThreshold = draw ? Number(data.drawThreshold) : 0
+  const freeThreshold = draw ? Number(data.freeThreshold) : 0
+  const rebateCap = rebate ? Number(data.rebateCap) : 0
+  const tracksSpend = rebate || drawThreshold > 0 || freeThreshold > 0
   return {
     id: c?.id ?? 0,
     version: c?.version ?? 0,
@@ -180,6 +242,13 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
         }))
       : [],
     threshold: rebate ? Number(data.threshold) : 0,
+    ...(rebateCap > 0 && { rebate_cap: rebateCap }),
+    ...(drawThreshold > 0 && { draw_threshold: drawThreshold }),
+    ...(freeThreshold > 0 && { free_threshold: freeThreshold }),
+    ...(freeThreshold > 0 &&
+      Number(data.freeLimit) > 0 && { free_limit: Number(data.freeLimit) }),
+    ...(tracksSpend &&
+      data.spendGroups.length > 0 && { spend_groups: data.spendGroups }),
     fixed: draw || rate ? 0 : Number(data.fixed),
     rate_bps: rate ? basisPoints(data.rate) : 0,
   }

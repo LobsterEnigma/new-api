@@ -25,6 +25,7 @@ export function useRewardFormat() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return {
+    count: (value: number) => formatNumber(value, locale),
     quota: (value: number) =>
       t('{{amount}} quota units', { amount: formatNumber(value, locale) }),
     percent: (bps: number) => `${formatNumber(bps / 100, locale)}%`,

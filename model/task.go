@@ -72,6 +72,10 @@ type Task struct {
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data        json.RawMessage `json:"data" gorm:"type:json"`
+	// Submission and poll settlement may finish in either order. Each clears
+	// only its own hold; NULL on pre-migration rows means already settled.
+	RewardSubmissionPending bool `json:"-"`
+	RewardBillingPending    bool `json:"-"`
 }
 
 func (t *Task) SetData(data any) {
@@ -619,6 +623,57 @@ func (t *Task) UpdateQuota() error {
 	return DB.Model(t).Update("quota", t.Quota).Error
 }
 
+// publishTaskReward retries only the guarded write, never the funding operation.
+func publishTaskReward(scope *gorm.DB, hold string, values map[string]any) error {
+	// Start each write and verification from the same unmodified task scope.
+	scope = scope.Session(&gorm.Session{})
+	values[hold] = false
+	var err error
+	for attempt := range 3 {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 10 * time.Millisecond)
+		}
+		result := scope.Where(map[string]any{hold: true}).UpdateColumns(values)
+		if result.Error == nil && result.RowsAffected == 1 {
+			return nil
+		}
+		// A commit may have succeeded despite an error or a subsequent CAS miss.
+		// Require an explicit false hold and, for billing, the exact settled quota.
+		var matches int64
+		err = scope.Where(values).Count(&matches).Error
+		if err == nil && matches == 1 {
+			return nil
+		}
+		if result.Error != nil {
+			err = result.Error
+		} else if err == nil {
+			return gorm.ErrRecordNotFound
+		}
+	}
+	return err
+}
+
+// ConfirmRewardSubmission never writes quota: a poll may have adjusted it.
+func (t *Task) ConfirmRewardSubmission() error {
+	scope := DB.Model(&Task{}).Where("id = ?", t.ID)
+	if err := publishTaskReward(scope, "reward_submission_pending", map[string]any{}); err != nil {
+		return err
+	}
+	t.RewardSubmissionPending = false
+	return nil
+}
+
+// FinalizeRewardBilling publishes only the settled quota. UpdateColumns keeps
+// the terminal updated_at used as completion time when finish_time is absent.
+func (t *Task) FinalizeRewardBilling() error {
+	scope := DB.Model(&Task{}).Where("id = ? AND status = ?", t.ID, TaskStatusSuccess)
+	if err := publishTaskReward(scope, "reward_billing_pending", map[string]any{"quota": t.Quota}); err != nil {
+		return err
+	}
+	t.RewardBillingPending = false
+	return nil
+}
+
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Returns (true, nil) if this caller won the update, (false, nil) if
 // another process already moved the task out of fromStatus. MySQL commonly
@@ -629,7 +684,17 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	query := DB.Model(t).Where("status = ?", fromStatus).Select("*").Omit("reward_submission_pending")
+	if fromStatus == TaskStatusSuccess || fromStatus == TaskStatusFailure {
+		// A late result refresh must not overwrite the settlement winner.
+		if t.Status != fromStatus {
+			return false, nil
+		}
+		query = query.Omit("quota", "reward_submission_pending", "reward_billing_pending", "updated_at")
+	} else if t.Status == TaskStatusSuccess {
+		t.RewardBillingPending = true
+	}
+	result := query.Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}

@@ -188,7 +188,7 @@ export function CampaignEditor(props: Props) {
                 'Separate IDs with commas. Exclusions always win. Leave the allowed list empty for everyone except for gifts.'
               )}
             </p>
-            {kind === 'draw' && <DrawFields />}
+            {kind === 'draw' && <DrawFields disabled={save.isPending} />}
             {kind === 'gift' && (
               <CampaignField
                 name='fixed'
@@ -196,7 +196,9 @@ export function CampaignEditor(props: Props) {
                 type='number'
               />
             )}
-            {kind === 'rebate' && <RebateFields />}
+            {kind === 'rebate' && (
+              <RebateFields disabled={locked || save.isPending} />
+            )}
           </fieldset>
         </form>
       </Form>

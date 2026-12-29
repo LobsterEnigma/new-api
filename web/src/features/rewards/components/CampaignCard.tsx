@@ -20,12 +20,12 @@ import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import { Progress } from '@/components/ui/progress'
 import { formatTimestamp } from '@/lib/format'
 
 import { useRewardFormat } from '../hooks/use-reward-format'
 import type { Campaign } from '../types'
 import { ClaimReward } from './ClaimReward'
+import { SpendProgress } from './SpendProgress'
 
 type Props = { campaign: Campaign; now: number; onRefresh: () => void }
 
@@ -33,24 +33,21 @@ function Rebate(props: { campaign: Campaign }) {
   const { t } = useTranslation()
   const { quota, percent } = useRewardFormat()
   const c = props.campaign
-  const spend = c.spend ?? 0
+  const cap = c.rebate_cap ?? 0
+  const fixed = cap > 0 ? Math.min(c.fixed, cap) : c.fixed
   return (
     <>
       <p className='font-semibold'>
         {t('Rebate: {{reward}}', {
-          reward: c.fixed ? quota(c.fixed) : percent(c.rate_bps),
+          reward: fixed ? quota(fixed) : percent(c.rate_bps),
         })}
       </p>
       <p className='text-xs'>
-        {t('Net spend: {{spend}} / {{threshold}}', {
-          spend: quota(spend),
-          threshold: quota(c.threshold),
+        {t('Rebate cap per user: {{cap}}', {
+          cap: cap > 0 ? quota(cap) : t('Unlimited'),
         })}
       </p>
-      <Progress
-        aria-label={t('Net spend')}
-        value={Math.min(100, Math.max(0, (spend / c.threshold) * 100))}
-      />
+      <SpendProgress campaign={c} />
       <p className='text-muted-foreground text-xs leading-relaxed'>
         {t(
           'Reach the threshold for one automatic rebate at the end. Only logged usage minus refunds posted during the campaign counts.'
@@ -94,6 +91,7 @@ export function CampaignCard(props: Props) {
             <p className='text-muted-foreground text-xs leading-relaxed'>
               {t('Random draw. You may win nothing. Odds are not published.')}
             </p>
+            <SpendProgress campaign={c} />
             <ul className='bg-muted/50 space-y-1.5 rounded-lg p-3'>
               {Object.entries(c.prizes).map(([tier, p]) => (
                 <li

@@ -109,14 +109,14 @@ func TestRewardDrawBatchWithoutRedis(t *testing.T) {
 		RewardTerms: model.RewardTerms{Title: "Daily", Cost: 10, DrawLimit: 2, Prizes: []model.RewardPrize{{Name: "Gold", Quota: 50, BPS: 10000}}}}
 	require.NoError(t, model.SaveRewardCampaign(&r, 1))
 	key := common.GetUUID()
-	first, err := model.DrawReward(1, r.ID, r.Version, key)
+	first, err := model.DrawReward(1, r.ID, r.Version, key, nil)
 	require.NoError(t, err)
 
 	common.BatchUpdateEnabled = true
-	replay, err := model.DrawReward(1, r.ID, r.Version, key)
+	replay, err := model.DrawReward(1, r.ID, r.Version, key, nil)
 	require.NoError(t, err)
 	assert.Equal(t, first, replay)
-	rejected, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID())
+	rejected, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID(), nil)
 	assert.Equal(t, common.NewMessage("Reward unavailable"), err)
 	assert.Zero(t, rejected)
 	var entries []model.RewardEntry
@@ -128,7 +128,7 @@ func TestRewardDrawBatchWithoutRedis(t *testing.T) {
 
 	r.Cost = 0
 	require.NoError(t, model.SaveRewardCampaign(&r, 1))
-	free, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID())
+	free, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID(), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, free.Attempt)
 	assert.Zero(t, free.Cost)
@@ -260,16 +260,16 @@ func TestRewardWalletAndGift(t *testing.T) {
 	db := setupRewards(t)
 	r := model.RewardCampaign{Kind: "draw", StartAt: common.GetTimestamp() - 5, EndAt: common.GetTimestamp() + 3600, Enabled: true, RewardTerms: model.RewardTerms{Title: "Fee", DrawLimit: 1, Prizes: []model.RewardPrize{{Name: "A", Quota: 1, BPS: 5000}, {Name: "B", Quota: 50, BPS: 5000}}, Cost: 101}}
 	require.NoError(t, model.SaveRewardCampaign(&r, 1))
-	_, err := model.DrawReward(1, r.ID, 1, common.GetUUID())
+	_, err := model.DrawReward(1, r.ID, 1, common.GetUUID(), nil)
 	require.Error(t, err)
 	r.Cost = 0
 	require.NoError(t, model.SaveRewardCampaign(&r, 1))
-	_, err = model.DrawReward(1, r.ID, 1, common.GetUUID())
+	_, err = model.DrawReward(1, r.ID, 1, common.GetUUID(), nil)
 	require.Error(t, err)
 	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("quota", common.MaxWalletQuota-2).Error)
 	// Even a potentially overflowing payout must stop the draw before selection.
 	require.Error(t, r.CheckWallet(common.MaxWalletQuota-2))
-	_, err = model.DrawReward(1, r.ID, 2, common.GetUUID())
+	_, err = model.DrawReward(1, r.ID, 2, common.GetUUID(), nil)
 	require.Error(t, err)
 	var n int64
 	require.NoError(t, db.Model(&model.RewardEntry{}).Count(&n).Error)
@@ -277,7 +277,7 @@ func TestRewardWalletAndGift(t *testing.T) {
 	key := common.GetUUID()
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { _, e := model.DrawReward(2, r.ID, 2, key); results <- e }()
+		go func() { _, e := model.DrawReward(2, r.ID, 2, key, nil); results <- e }()
 	}
 	require.NoError(t, <-results)
 	require.NoError(t, <-results)
@@ -287,13 +287,13 @@ func TestRewardWalletAndGift(t *testing.T) {
 	require.Error(t, model.SaveRewardCampaign(&g, 1))
 	g.AllowUsers = []int{3}
 	require.NoError(t, model.SaveRewardCampaign(&g, 1))
-	_, err = model.DrawReward(2, g.ID, 1, common.GetUUID())
+	_, err = model.DrawReward(2, g.ID, 1, common.GetUUID(), nil)
 	require.Error(t, err)
-	entry, err := model.DrawReward(3, g.ID, 1, common.GetUUID())
+	entry, err := model.DrawReward(3, g.ID, 1, common.GetUUID(), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 10, entry.Reward)
 	assert.Zero(t, entry.Cost)
-	_, err = model.DrawReward(3, g.ID, 1, common.GetUUID())
+	_, err = model.DrawReward(3, g.ID, 1, common.GetUUID(), nil)
 	require.Error(t, err)
 	var u model.User
 	require.NoError(t, db.First(&u, 3).Error)

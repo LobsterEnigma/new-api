@@ -31,21 +31,29 @@ import type { Campaign } from '../types'
 type Props = { campaign: Campaign; active: boolean; onRefresh: () => void }
 export function ClaimReward(props: Props) {
   const { t } = useTranslation()
-  const { quota } = useRewardFormat()
+  const { count, quota } = useRewardFormat()
   const c = props.campaign
-  const [confirm, setConfirm] = useState(false)
+  const cost = c.effective_cost ?? c.cost
+  const [quote, setQuote] = useState<number | null>(null)
+  if (quote !== null && quote !== cost) setQuote(null)
   const client = useQueryClient()
   const requestId = useRef<string | null>(null)
   const mutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (expectedCost: number) => {
       // Keep the key across ambiguous failures so a retry cannot spend another attempt.
       requestId.current ??= crypto.randomUUID()
-      return claim(c, requestId.current)
+      return claim(c, requestId.current, expectedCost)
     },
     meta: { errorToast: false },
-    onError: () => setConfirm(false),
+    onError: async () => {
+      setQuote(null)
+      // A refund or a concurrent draw can change eligibility or the quoted price.
+      if (c.draw_threshold || c.free_threshold) {
+        await client.invalidateQueries({ queryKey: ['rewards'] })
+      }
+    },
     onSuccess: async () => {
-      setConfirm(false)
+      setQuote(null)
       requestId.current = null
       props.onRefresh()
       await client.invalidateQueries({ queryKey: ['rewards'] })
@@ -56,8 +64,15 @@ export function ClaimReward(props: Props) {
   const limit = gift ? 1 : c.draw_limit
   const claimed = gift && mutation.isSuccess
   const remaining = claimed ? 0 : Math.max(0, limit - (c.used ?? 0))
-  const disabled = !props.active || !remaining || mutation.isPending
-  const paid = c.cost > 0
+  const spend = c.spend ?? 0
+  const blocked = !!c.draw_threshold && spend < c.draw_threshold
+  const disabled = !props.active || !remaining || blocked || mutation.isPending
+  const paid = cost > 0
+  const freeLimit = c.free_limit || limit
+  const freeRemaining =
+    props.active && !paid && c.free_threshold && spend >= c.free_threshold
+      ? Math.max(0, Math.min(remaining, freeLimit - (c.free_used ?? 0)))
+      : 0
   let label = paid ? t('Paid draw') : t('Free draw')
   if (gift) label = remaining ? t('Claim gift') : t('Claimed')
   return (
@@ -65,16 +80,26 @@ export function ClaimReward(props: Props) {
       {!gift && (
         <div className='flex flex-wrap justify-between gap-x-2 text-xs'>
           <span className='font-medium'>
-            {t('Per draw: {{cost}}', { cost: quota(c.cost) })}
+            {t('Per draw: {{cost}}', { cost: quota(cost) })}
           </span>
           <span>
-            {t('Draws left: {{remaining}} / {{limit}}', { remaining, limit })}
+            {t('Draws left: {{remaining}} / {{limit}}', {
+              remaining: count(remaining),
+              limit: count(limit),
+            })}
           </span>
+          {!!c.free_threshold && (
+            <span>
+              {t('Free draws available: {{remaining}}', {
+                remaining: count(freeRemaining),
+              })}
+            </span>
+          )}
         </div>
       )}
       <Button
         disabled={disabled}
-        onClick={() => (paid ? setConfirm(true) : mutation.mutate())}
+        onClick={() => (paid ? setQuote(cost) : mutation.mutate(cost))}
       >
         {mutation.isPending ? t('Processing...') : label}
       </Button>
@@ -92,9 +117,9 @@ export function ClaimReward(props: Props) {
       )}
       {paid && (
         <ConfirmDialog
-          open={confirm}
+          open={quote === cost}
           onOpenChange={(open) => {
-            if (!mutation.isPending) setConfirm(open)
+            if (!mutation.isPending && !open) setQuote(null)
           }}
           title={t('Confirm paid draw')}
           desc={
@@ -103,7 +128,7 @@ export function ClaimReward(props: Props) {
               <p>
                 {t(
                   'Your wallet will be charged {{cost}} for one draw, even if you win nothing.',
-                  { cost: quota(c.cost) }
+                  { cost: quota(cost) }
                 )}
               </p>
             </div>
@@ -111,7 +136,7 @@ export function ClaimReward(props: Props) {
           confirmText={t('Confirm and draw')}
           disabled={disabled}
           isLoading={mutation.isPending}
-          handleConfirm={() => mutation.mutate()}
+          handleConfirm={() => mutation.mutate(cost)}
         />
       )}
     </>

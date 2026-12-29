@@ -106,6 +106,99 @@ func insertTask(t *testing.T, task *Task) {
 	require.NoError(t, DB.Create(task).Error)
 }
 
+func TestTaskRewardPublicationRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		publish func(*Task) error
+		billing bool
+	}{
+		{"submission", (*Task).ConfirmRewardSubmission, false},
+		{"billing", (*Task).FinalizeRewardBilling, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateTables(t)
+			task := &Task{Status: TaskStatusSuccess, Quota: 90, RewardSubmissionPending: true, RewardBillingPending: true}
+			insertTask(t, task)
+			task.Quota = 40 // Submission may have a stale amount; only billing may publish it.
+			attempts := 0
+			const callback = "test:fail_first_reward_update"
+			require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+				attempts++
+				if attempts == 1 {
+					// The failed UPDATE rolls back this trigger along with its transaction.
+					tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec(`CREATE TEMP TRIGGER fail_reward BEFORE UPDATE ON tasks
+						BEGIN SELECT RAISE(ABORT, 'reward write blocked'); END`).Error)
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, DB.Callback().Update().Remove(callback)) })
+
+			require.NoError(t, tc.publish(task))
+			assert.Equal(t, 2, attempts)
+			var stored Task
+			require.NoError(t, DB.First(&stored, task.ID).Error)
+			assert.Equal(t, tc.billing, stored.RewardSubmissionPending)
+			assert.Equal(t, !tc.billing, stored.RewardBillingPending)
+			assert.Equal(t, stored.RewardSubmissionPending, task.RewardSubmissionPending)
+			assert.Equal(t, stored.RewardBillingPending, task.RewardBillingPending)
+			if tc.billing {
+				assert.Equal(t, 40, stored.Quota)
+			} else {
+				assert.Equal(t, 90, stored.Quota)
+			}
+		})
+	}
+}
+
+func TestTaskRewardPublicationAmbiguousCommit(t *testing.T) {
+	truncateTables(t)
+	task := &Task{Status: TaskStatusSuccess, Quota: 90, RewardSubmissionPending: true, RewardBillingPending: true}
+	insertTask(t, task)
+	submission := *task
+	attempts := 0
+	const callback = "test:lost_reward_commit_ack"
+	require.NoError(t, DB.Callback().Update().After("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
+		attempts++
+		tx.AddError(context.DeadlineExceeded)
+	}))
+	t.Cleanup(func() { assert.NoError(t, DB.Callback().Update().Remove(callback)) })
+
+	task.Quota = 40
+	require.NoError(t, task.FinalizeRewardBilling())
+	assert.False(t, task.RewardBillingPending)
+	require.NoError(t, submission.ConfirmRewardSubmission())
+	assert.False(t, submission.RewardSubmissionPending)
+	assert.Equal(t, 2, attempts)
+
+	// A stale writer cannot mistake a different published amount for its own.
+	require.Error(t, submission.FinalizeRewardBilling())
+	assert.True(t, submission.RewardBillingPending)
+	var stored Task
+	require.NoError(t, DB.First(&stored, task.ID).Error)
+	assert.False(t, stored.RewardSubmissionPending)
+	assert.False(t, stored.RewardBillingPending)
+	assert.Equal(t, 40, stored.Quota)
+}
+
+func TestTaskRewardPublicationPersistentFailure(t *testing.T) {
+	truncateTables(t)
+	task := &Task{Status: TaskStatusSuccess, Quota: 90, RewardSubmissionPending: true}
+	insertTask(t, task)
+	attempts := 0
+	const callback = "test:reward_submission_unavailable"
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		attempts++
+		tx.AddError(context.DeadlineExceeded)
+	}))
+	t.Cleanup(func() { assert.NoError(t, DB.Callback().Update().Remove(callback)) })
+
+	require.ErrorIs(t, task.ConfirmRewardSubmission(), context.DeadlineExceeded)
+	assert.Equal(t, 3, attempts)
+	assert.True(t, task.RewardSubmissionPending)
+	var stored Task
+	require.NoError(t, DB.First(&stored, task.ID).Error)
+	assert.True(t, stored.RewardSubmissionPending)
+}
+
 func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {

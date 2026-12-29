@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
 
@@ -22,6 +23,15 @@ type RewardPrize struct {
 	BPS   int    `json:"bps,omitempty"`
 }
 
+// Optional fields keep serialized rules of existing locked campaigns unchanged.
+type RewardSpendRules struct {
+	DrawThreshold int      `json:"draw_threshold,omitempty"`
+	FreeThreshold int      `json:"free_threshold,omitempty"`
+	FreeLimit     int      `json:"free_limit,omitempty"`
+	SpendGroups   []string `json:"spend_groups,omitempty"`
+	RebateCap     int      `json:"rebate_cap,omitempty"`
+}
+
 type RewardTerms struct {
 	Title      string        `json:"title"`
 	AllowUsers []int         `json:"allow_users"`
@@ -32,6 +42,7 @@ type RewardTerms struct {
 	Threshold  int           `json:"threshold"`
 	Fixed      int           `json:"fixed"`
 	RateBPS    int           `json:"rate_bps"`
+	RewardSpendRules
 }
 
 type RewardCampaign struct {
@@ -91,6 +102,10 @@ func (r *RewardCampaign) Eligible(uid int) bool {
 	return (len(r.AllowUsers) == 0 && r.Kind != RewardGift) || slices.Contains(r.AllowUsers, uid)
 }
 
+func (r *RewardCampaign) tracksSpend() bool {
+	return r.Kind == RewardRebate || r.Kind == RewardDraw && (r.DrawThreshold > 0 || r.FreeThreshold > 0)
+}
+
 func (r *RewardCampaign) normalize() error {
 	invalid := common.NewMessage("Invalid reward rules")
 	r.Title = strings.TrimSpace(r.Title)
@@ -116,8 +131,28 @@ func (r *RewardCampaign) normalize() error {
 	if r.Prizes == nil {
 		r.Prizes = []RewardPrize{}
 	}
+	if r.RebateCap < 0 || r.RebateCap > math.MaxInt32 || (r.Kind != RewardRebate && r.RebateCap != 0) {
+		return invalid
+	}
+	if len(r.SpendGroups) > 100 || (len(r.SpendGroups) > 0 && !r.tracksSpend()) {
+		return invalid
+	}
+	for i, group := range r.SpendGroups {
+		if strings.TrimSpace(group) != group || group == "" || utf8.RuneCountInString(group) > 64 || strings.ContainsRune(group, 0) || slices.Contains(r.SpendGroups[:i], group) {
+			return invalid
+		}
+	}
+	if r.Kind != RewardDraw && (r.DrawThreshold != 0 || r.FreeThreshold != 0 || r.FreeLimit != 0) {
+		return invalid
+	}
 	switch r.Kind {
 	case RewardDraw:
+		if r.DrawThreshold < 0 || r.DrawThreshold > math.MaxInt32 || r.FreeThreshold < 0 || r.FreeThreshold > math.MaxInt32 || r.FreeLimit < 0 || r.FreeLimit > r.DrawLimit {
+			return invalid
+		}
+		if r.FreeThreshold == 0 && r.FreeLimit != 0 || r.FreeThreshold > 0 && (r.Cost == 0 || r.FreeThreshold < r.DrawThreshold) {
+			return invalid
+		}
 		if r.DrawLimit < 1 || r.DrawLimit > 1000 || r.Cost < 0 || r.Cost > math.MaxInt32 || len(r.Prizes) < 1 || len(r.Prizes) > 20 {
 			return invalid
 		}
@@ -149,16 +184,33 @@ func (r *RewardCampaign) normalize() error {
 	return err
 }
 
+// Validate only new selections. Removing a routing group later must not
+// broaden a campaign or block settlement of historical spend in that group.
+func (r *RewardCampaign) checkSpendGroups(previous []string) error {
+	for _, group := range r.SpendGroups {
+		if !slices.Contains(previous, group) && !ratio_setting.ContainsGroupRatio(group) {
+			return common.NewMessage("Group {{group}} does not exist", map[string]any{"group": group})
+		}
+	}
+	return nil
+}
+
 func SaveRewardCampaign(r *RewardCampaign, adminID int) error {
 	if err := r.normalize(); err != nil {
 		return err
 	}
-	if r.Kind == RewardRebate && r.Enabled && !common.LogConsumeEnabled {
+	if r.tracksSpend() && r.Enabled && !common.LogConsumeEnabled {
+		if r.Kind == RewardDraw {
+			return common.NewMessage("Consumption logging is required for spend-based draws")
+		}
 		return common.NewMessage("Consumption logging is required for rebates")
 	}
 	r.Settled = false
 	return DB.Transaction(func(tx *gorm.DB) error {
 		if r.ID == 0 {
+			if err := r.checkSpendGroups(nil); err != nil {
+				return err
+			}
 			r.Version = 1
 			if err := tx.Create(r).Error; err != nil {
 				return err
@@ -173,6 +225,9 @@ func SaveRewardCampaign(r *RewardCampaign, adminID int) error {
 			}
 			if old.Kind == RewardRebate && common.GetTimestamp() >= old.StartAt && (old.StartAt != r.StartAt || old.EndAt != r.EndAt || old.Rules != r.Rules) {
 				return common.NewMessage("Rebate terms are locked after the start")
+			}
+			if err := r.checkSpendGroups(old.SpendGroups); err != nil {
+				return err
 			}
 			r.Version++
 			result := tx.Model(&RewardCampaign{}).Where("id = ? AND version = ? AND settled = ?", r.ID, old.Version, false).Updates(map[string]any{"version": r.Version, "start_at": r.StartAt, "end_at": r.EndAt, "rules": r.Rules, "enabled": r.Enabled})

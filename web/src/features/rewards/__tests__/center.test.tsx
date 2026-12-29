@@ -105,6 +105,7 @@ it('keeps the same request ID after network failure and refreshes only on succes
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
   expect(post).toHaveBeenCalledWith('/api/rewards/1/draw', {
     version: 4,
+    expected_cost: 0,
     request_id: expect.stringMatching(/^[a-f0-9-]{36}$/i),
   })
   expect(post.mock.calls[1]).toEqual(post.mock.calls[0])
@@ -145,6 +146,133 @@ it('requires explicit consent to the exact wallet debit before a paid random dra
   )
   expect(await screen.findByRole('status')).toHaveTextContent('No prize')
   expect(post).toHaveBeenCalledOnce()
+  expect(post).toHaveBeenCalledWith(
+    '/api/rewards/1/draw',
+    expect.objectContaining({ expected_cost: 2500 })
+  )
+})
+
+const spendDraw = {
+  ...draw,
+  cost: 25,
+  draw_limit: 5,
+  draw_threshold: 100,
+  free_threshold: 200,
+  free_limit: 2,
+  spend_groups: ['vip', 'pro'],
+}
+
+it('clears the paid dialog when the quoted price becomes free and then paid again', async () => {
+  const campaign = { ...spendDraw, spend: 100, effective_cost: 25 }
+  const { user, client, get } = await openCenter([campaign])
+  await user.click(await screen.findByRole('button', { name: 'Paid draw' }))
+  expect(await screen.findByRole('alertdialog')).toBeVisible()
+  for (const quote of [{ spend: 200, effective_cost: 0 }, campaign]) {
+    get.mockResolvedValueOnce({
+      data: { success: true, data: { campaigns: [{ ...campaign, ...quote }] } },
+    })
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['rewards'] })
+    })
+    await screen.findByRole('button', {
+      name: quote.effective_cost ? 'Paid draw' : 'Free draw',
+      hidden: true,
+    })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  }
+})
+
+it('blocks entry before the pooled net spend threshold and shows both goals', async () => {
+  const { get } = await openCenter([{ ...spendDraw, spend: 50 }])
+  const card = within(await screen.findByRole('article'))
+  expect(card.getByText('Spend groups: vip, pro')).toBeVisible()
+  expect(
+    card.getByRole('progressbar', { name: 'Draw entry threshold' })
+  ).toHaveAttribute('aria-valuenow', '50')
+  expect(
+    card.getByRole('progressbar', { name: 'Free draw threshold' })
+  ).toHaveAttribute('aria-valuenow', '25')
+  expect(card.getByText(/50 quota units \/ 100 quota units/)).toBeVisible()
+  expect(card.getByText('Free draws available: 0')).toBeVisible()
+  expect(card.getByRole('button', { name: 'Paid draw' })).toBeDisabled()
+  expect(get).not.toHaveBeenCalledWith('/api/group')
+})
+it('uses the last earned free draw first and requires new consent for the next paid draw', async () => {
+  const campaign = {
+    ...spendDraw,
+    used: 2,
+    free_used: 1,
+    spend: 200,
+    effective_cost: 0,
+  }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: { reward: 0 } } })
+  const { user, get } = await openCenter([campaign])
+  const card = within(await screen.findByRole('article'))
+  expect(card.getByText('Free draws available: 1')).toBeVisible()
+  expect(card.getByText('Draws left: 3 / 5')).toBeVisible()
+  expect(card.getByText('Per draw: 0 quota units')).toBeVisible()
+  get.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        campaigns: [{ ...campaign, used: 3, free_used: 2, effective_cost: 25 }],
+      },
+    },
+  })
+  await user.click(card.getByRole('button', { name: 'Free draw' }))
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  await card.findByRole('status')
+  expect(post).toHaveBeenCalledWith(
+    '/api/rewards/1/draw',
+    expect.objectContaining({ expected_cost: 0 })
+  )
+  expect(card.getByText('Free draws available: 0')).toBeVisible()
+  expect(card.getByText('Draws left: 2 / 5')).toBeVisible()
+  await user.click(card.getByRole('button', { name: 'Paid draw' }))
+  const confirmation = await screen.findByRole('alertdialog')
+  expect(confirmation).toHaveTextContent('25 quota units')
+  expect(post).toHaveBeenCalledOnce()
+  await user.click(
+    within(confirmation).getByRole('button', { name: 'Confirm and draw' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/rewards/1/draw',
+      expect.objectContaining({ expected_cost: 25 })
+    )
+  )
+})
+it('limits unlimited free draws to remaining attempts and refreshes a rejected quote without charging', async () => {
+  const campaign = {
+    ...spendDraw,
+    spend_groups: [],
+    free_limit: 0,
+    used: 4,
+    free_used: 2,
+    spend: 205,
+    effective_cost: 0,
+  }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: false, message: 'Price changed' } })
+  const { user, get, refresh } = await openCenter([campaign])
+  const card = within(await screen.findByRole('article'))
+  expect(card.getByText('Spend groups: All Groups')).toBeVisible()
+  expect(card.getByText('Free draws available: 1')).toBeVisible()
+  get.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: { campaigns: [{ ...campaign, spend: 100, effective_cost: 25 }] },
+    },
+  })
+  await user.click(card.getByRole('button', { name: 'Free draw' }))
+  expect(await card.findByRole('alert')).toHaveTextContent('Price changed')
+  expect(await card.findByRole('button', { name: 'Paid draw' })).toBeEnabled()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(post).toHaveBeenCalledOnce()
+  expect(refresh).not.toHaveBeenCalled()
 })
 
 it('limits a targeted gift to one free claim and does not show a draw feed', async () => {
@@ -183,7 +311,28 @@ it('shows logged net spend and automatic rebate terms without a claim action', a
   const card = within(await screen.findByRole('article'))
   expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50')
   expect(card.getByText(/1.5%/)).toBeVisible()
+  expect(card.getByText('Spend groups: All Groups')).toBeVisible()
+  expect(card.getByText('Rebate cap per user: Unlimited')).toBeVisible()
   expect(card.queryByRole('button')).not.toBeInTheDocument()
+})
+
+it('shows only the capped payout and matching groups without a personal group lookup', async () => {
+  const { get } = await openCenter([
+    {
+      ...draw,
+      kind: 'rebate',
+      threshold: 100,
+      fixed: 75,
+      rebate_cap: 30,
+      spend_groups: ['vip', 'pro'],
+    },
+  ])
+  const card = within(await screen.findByRole('article'))
+  expect(card.getByText('Rebate: 30 quota units')).toBeVisible()
+  expect(card.queryByText(/75 quota units/)).not.toBeInTheDocument()
+  expect(card.getByText('Rebate cap per user: 30 quota units')).toBeVisible()
+  expect(card.getByText('Spend groups: vip, pro')).toBeVisible()
+  expect(get).not.toHaveBeenCalledWith('/api/group')
 })
 
 const entry = {
@@ -232,6 +381,8 @@ it('allows an admin to pause a running rebate without changing its locked terms'
     deny_users: [],
     prizes: [],
     threshold: 50,
+    rebate_cap: 5,
+    spend_groups: ['old'],
     fixed: 10,
     rate_bps: 0,
   }
@@ -243,6 +394,9 @@ it('allows an admin to pause a running rebate without changing its locked terms'
   await user.click(await screen.findByRole('button', { name: 'Edit' }))
   const dialog = within(screen.getByRole('dialog', { name: 'Edit campaign' }))
   expect(dialog.getByLabelText('Title')).toBeDisabled()
+  expect(dialog.getByLabelText(/Rebate cap/)).toBeDisabled()
+  expect(dialog.getByLabelText('Spend groups')).toBeDisabled()
+  expect(dialog.getByText('old')).toBeVisible()
   await user.click(dialog.getByRole('switch', { name: 'Enabled' }))
   await user.click(dialog.getByRole('button', { name: 'Save' }))
   await waitFor(() =>
@@ -250,6 +404,95 @@ it('allows an admin to pause a running rebate without changing its locked terms'
       ...campaign,
       enabled: false,
     })
+  )
+})
+
+it('creates a capped rebate and keeps selected groups across mode changes', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: {} } })
+  const { user, get } = await openCenter([])
+  await user.click(screen.getByRole('tab', { name: 'Manage' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Create campaign' })
+  )
+  const dialog = within(screen.getByRole('dialog', { name: 'Create campaign' }))
+  expect(get).not.toHaveBeenCalledWith('/api/group')
+  get.mockResolvedValueOnce({ data: { success: true, data: ['vip', 'pro'] } })
+  await user.selectOptions(dialog.getByLabelText('Type'), 'rebate')
+  await user.type(dialog.getByLabelText('Title'), 'Winter')
+  await user.type(dialog.getByLabelText('Net spend threshold'), '100')
+  const cap = dialog.getByLabelText('Rebate cap per user (0 = unlimited)')
+  expect(cap).toHaveDisplayValue('')
+  await user.type(cap, '12')
+  const groups = dialog.getByLabelText('Spend groups')
+  expect(groups).toHaveAttribute('placeholder', 'All Groups')
+  await user.click(groups)
+  await user.click(await screen.findByRole('option', { name: 'vip' }))
+  await user.click(await screen.findByRole('option', { name: 'pro' }))
+  await user.keyboard('{Escape}')
+  await user.selectOptions(dialog.getByLabelText('Rebate type'), 'rate')
+  await user.type(dialog.getByLabelText('Rebate rate (%)'), '15')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/rewards/admin',
+      expect.objectContaining({
+        rate_bps: 1500,
+        rebate_cap: 12,
+        spend_groups: ['vip', 'pro'],
+      })
+    )
+  )
+})
+
+it('retains a retired group when editing a draw after a failed group lookup', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
+  const campaign = {
+    ...draw,
+    start_at: 4102444700,
+    cost: 5,
+    spend_groups: ['retired'],
+    draw_threshold: 10,
+    free_threshold: 20,
+    free_limit: 1,
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true, data: campaign } })
+  const { user, get } = await openCenter([campaign])
+  await user.click(screen.getByRole('tab', { name: 'Manage' }))
+  const edit = await screen.findByRole('button', { name: 'Edit' })
+  get.mockResolvedValueOnce({ data: { success: false, message: 'Offline' } })
+  await user.click(edit)
+  const dialog = within(screen.getByRole('dialog', { name: 'Edit campaign' }))
+  expect(await dialog.findByRole('alert')).toHaveTextContent('Offline')
+  expect(dialog.getByLabelText('Spend groups')).toBeDisabled()
+  expect(dialog.getByText('retired')).toBeVisible()
+  expect(dialog.getByLabelText('Draw entry threshold')).toHaveDisplayValue('10')
+  const threshold = dialog.getByLabelText('Free draw threshold')
+  await user.clear(threshold)
+  expect(dialog.queryByLabelText(/Free draw limit/)).not.toBeInTheDocument()
+  await user.type(threshold, '35')
+  expect(dialog.getByLabelText(/Free draw limit/)).toHaveDisplayValue('1')
+  get.mockResolvedValueOnce({ data: { success: true, data: ['pro'] } })
+  await user.click(dialog.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(dialog.getByLabelText('Spend groups')).toBeEnabled()
+  )
+  expect(dialog.getByText('retired')).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/rewards/admin/1',
+      expect.objectContaining({
+        draw_threshold: 10,
+        free_threshold: 35,
+        free_limit: 1,
+        spend_groups: ['retired'],
+      })
+    )
   )
 })
 
@@ -285,10 +528,13 @@ it('creates a paid campaign using admin-only odds and keeps the form open on bus
 
 it('keeps long campaign titles contained and shows exact amounts after changing languages', async () => {
   const title = 'A'.repeat(80)
-  await openCenter([{ ...draw, title, cost: 123456 }])
+  await openCenter([
+    { ...spendDraw, title, cost: 123456, draw_limit: 1000, free_limit: 1000 },
+  ])
   const card = await screen.findByRole('article', { name: title })
   expect(card).toHaveClass('min-w-0', 'wrap-anywhere')
   expect(within(card).getByText(/123,456 quota units/)).toBeVisible()
+  expect(within(card).getByText(/up to 1,000/)).toBeVisible()
   for (const language of [
     'zhCN',
     'zhTW',
@@ -303,6 +549,7 @@ it('keeps long campaign titles contained and shows exact amounts after changing 
       await i18next.changeLanguage(language)
     })
     expect(within(card).getByText(/123.456 quota units/)).toBeVisible()
+    expect(within(card).getByText(/up to 1.000/)).toBeVisible()
   }
 })
 it('prevents another gift claim after a successful response even if the refetch is stale', async () => {

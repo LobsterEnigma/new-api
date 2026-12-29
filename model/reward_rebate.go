@@ -10,39 +10,70 @@ import (
 	"gorm.io/gorm"
 )
 
+// Match exact routing names, including on case-insensitive MySQL setups.
+func (r *RewardCampaign) scopeSpend(q *gorm.DB, groupColumn string) *gorm.DB {
+	if len(r.SpendGroups) == 0 {
+		return q
+	}
+	if q.Dialector.Name() == "mysql" {
+		groupColumn = "CAST(" + groupColumn + " AS BINARY)"
+	}
+	return q.Where(groupColumn+" IN ?", r.SpendGroups)
+}
+
+// Progress and draws use confirmed spend even while other tasks are pending.
+func (r *RewardCampaign) netSpend(db *gorm.DB, ids []int) (map[int]int, error) {
+	sums, _, err := r.spendWithPending(db, ids)
+	return sums, err
+}
+
 // Ordinary requests count by posting time; asynchronous tasks count only
 // once, at successful completion, never by their provisional debit or delta.
 // Aggregate separately: the usage log can be on a different server.
-func (r *RewardCampaign) netSpend(ids []int) (map[int]int, error) {
+func (r *RewardCampaign) spendWithPending(db *gorm.DB, ids []int) (map[int]int, map[int]bool, error) {
 	type total struct {
-		UserID int
-		Amount int64
+		UserID  int
+		Amount  int64
+		Pending int
 	}
 	var logs, tasks []total
-	if err := LOG_DB.Model(&Log{}).Select("user_id, SUM(CASE WHEN type = ? THEN quota ELSE -quota END) AS amount", LogTypeConsume).
+	logDB := LOG_DB
+	if LOG_DB == DB {
+		logDB = db
+	}
+	if err := r.scopeSpend(logDB.Model(&Log{}), logGroupCol).Select("user_id, SUM(CASE WHEN type = ? THEN quota ELSE -quota END) AS amount", LogTypeConsume).
 		Where("user_id IN ? AND created_at >= ? AND created_at < ? AND type IN ? AND quota > 0", ids, r.StartAt, r.EndAt, []int{LogTypeConsume, LogTypeRefund}).
 		Where("(other IS NULL OR other NOT LIKE ?)", `%"is_task"%`).Group("user_id").Scan(&logs).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Some batch providers omit the completion time on successful tasks.
 	const completedAt = "COALESCE(NULLIF(finish_time, 0), updated_at)"
-	if err := DB.Model(&Task{}).Select("user_id, SUM(quota) AS amount").
-		Where("user_id IN ? AND status = ? AND quota > 0", ids, TaskStatusSuccess).
+	// Read both values in one snapshot: even a zero reservation can increase.
+	// CASE falls through for legacy NULL flags unless the other flag is true.
+	const held = "reward_billing_pending OR reward_submission_pending"
+	if err := r.scopeSpend(db.Model(&Task{}), commonGroupCol).
+		Select("user_id, SUM(CASE WHEN "+held+" THEN 0 WHEN quota > 0 THEN quota ELSE 0 END) AS amount, "+
+			"MAX(CASE WHEN "+held+" THEN 1 ELSE 0 END) AS pending").
+		Where("user_id IN ? AND status = ?", ids, TaskStatusSuccess).
 		Where(completedAt+" >= ? AND "+completedAt+" < ?", r.StartAt, r.EndAt).
 		Group("user_id").Scan(&tasks).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sums := make(map[int]int, len(ids))
+	pending := make(map[int]bool)
 	for _, row := range append(logs, tasks...) {
 		if row.Amount > common.MaxWalletQuota || row.Amount < -common.MaxWalletQuota || row.Amount > int64(common.MaxWalletQuota-sums[row.UserID]) {
-			return nil, ErrWalletQuotaLimitExceeded
+			return nil, nil, ErrWalletQuotaLimitExceeded
 		}
 		sums[row.UserID] += int(row.Amount)
+		if row.Pending != 0 {
+			pending[row.UserID] = true
+		}
 	}
 	for id, amount := range sums {
 		sums[id] = max(0, amount)
 	}
-	return sums, nil
+	return sums, pending, nil
 }
 
 func (r *RewardCampaign) creditRebate(uid, spend int) error {
@@ -55,6 +86,9 @@ func (r *RewardCampaign) creditRebate(uid, spend int) error {
 		if err != nil {
 			return err
 		}
+	}
+	if r.RebateCap > 0 {
+		amount = min(amount, r.RebateCap)
 	}
 	if amount <= 0 {
 		return nil
@@ -105,6 +139,7 @@ func (r *RewardCampaign) settle() error {
 		return err
 	}
 	var firstErr error
+	hasPending := false
 	last := 0
 	for {
 		var page []int
@@ -119,12 +154,19 @@ func (r *RewardCampaign) settle() error {
 			break
 		}
 		last = page[len(page)-1]
-		totals, err := r.netSpend(page)
+		totals, pending, err := r.spendWithPending(DB, page)
 		if err != nil {
 			return err
 		}
 		for _, id := range page {
-			if !r.Eligible(id) || totals[id] < r.Threshold {
+			if !r.Eligible(id) {
+				continue
+			}
+			if pending[id] {
+				hasPending = true
+				continue
+			}
+			if totals[id] < r.Threshold {
 				continue
 			}
 			if err := r.creditRebate(id, totals[id]); err != nil && firstErr == nil {
@@ -132,7 +174,7 @@ func (r *RewardCampaign) settle() error {
 			}
 		}
 	}
-	if firstErr != nil {
+	if firstErr != nil || hasPending {
 		return firstErr
 	}
 	return DB.Model(&RewardCampaign{}).Where("id = ? AND version = ? AND enabled = ?", r.ID, r.Version, true).Update("settled", true).Error

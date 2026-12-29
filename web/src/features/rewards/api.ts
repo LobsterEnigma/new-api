@@ -41,11 +41,16 @@ export async function getRewards(scope: 'self' | 'admin'): Promise<Rewards> {
 
 export async function claim(
   campaign: Campaign,
-  requestId: string
+  requestId: string,
+  expectedCost: number
 ): Promise<Entry> {
   const res = await api.post<Response<Entry>>(
     `/api/rewards/${campaign.id}/draw`,
-    { version: campaign.version, request_id: requestId }
+    {
+      version: campaign.version,
+      request_id: requestId,
+      expected_cost: expectedCost,
+    }
   )
   return requireServerSuccess(res.data).data
 }

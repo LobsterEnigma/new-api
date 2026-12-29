@@ -215,6 +215,65 @@ func TestExecuteTaskSubmissionSettlementFailureStaysDurableAndWritesNothing(t *t
 	assert.False(t, c.Writer.Written())
 }
 
+func TestSubmittedTaskRewardSpendWaitsForSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		async bool
+		err   error
+		spend int
+	}{
+		{"inline settled", false, nil, 500},
+		{"inline funding failed", false, errors.New("settlement failed"), 0},
+		{"poll before submit settles", true, nil, 500},
+		{"poll before submit funding fails", true, errors.New("settlement failed"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTaskBillingDatabase(t)
+			require.NoError(t, db.AutoMigrate(&model.RewardCampaign{}, &model.RewardRevision{}, &model.RewardEntry{}))
+			now := common.GetTimestamp()
+			campaign := model.RewardCampaign{Kind: model.RewardRebate, Enabled: true, StartAt: now - 60, EndAt: now + 60,
+				RewardTerms: model.RewardTerms{Title: "inline", Threshold: 1, Fixed: 1}}
+			require.NoError(t, model.SaveRewardCampaign(&campaign, 1))
+			spend := func() int {
+				views, _, err := model.PersonalRewards(1)
+				require.NoError(t, err)
+				require.Len(t, views, 1)
+				return views[0].Spend
+			}
+			immediate := &relaycommon.TaskInfo{Status: model.TaskStatusSuccess}
+			if tc.async {
+				immediate = nil
+				require.NoError(t, db.Create(&model.Channel{Id: 1, Name: "poll", Type: constant.ChannelTypeKling, Status: common.ChannelStatusEnabled}).Error)
+				release := make(chan struct{})
+				close(release)
+				previous := service.GetTaskAdaptorFunc
+				service.GetTaskAdaptorFunc = func(constant.TaskPlatform) service.TaskPollingAdaptor {
+					return &terminalSettlementPollingAdaptor{started: make(chan struct{}), release: release}
+				}
+				t.Cleanup(func() { service.GetTaskAdaptorFunc = previous })
+			}
+			billing := &taskSubmissionTestBilling{events: &[]string{}, settleErr: tc.err, onSettle: func() {
+				if tc.async {
+					var row model.Task
+					require.NoError(t, db.First(&row).Error)
+					require.NoError(t, service.UpdateVideoTasks(t.Context(), row.Platform, map[int][]string{1: {row.TaskID}}, map[string]*model.Task{row.TaskID: &row}))
+					require.NoError(t, db.First(&row).Error)
+					require.EqualValues(t, model.TaskStatusSuccess, row.Status)
+				}
+				assert.Zero(t, spend())
+			}}
+			info := taskSubmissionRelayInfo(billing)
+			info.UserSetting.QuotaWarningEnabled = new(false)
+			info.PriceData.Quota = 500
+			_, taskErr := executeTaskSubmissionWith(taskSubmissionTestContext(), info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+				return &relay.TaskSubmitResult{Quota: 500, Immediate: immediate}, nil
+			})
+			assert.Equal(t, tc.err != nil, taskErr != nil)
+			assert.Equal(t, tc.spend, spend())
+		})
+	}
+}
+
 func TestExecuteTaskSubmissionPersistsPinnedPluginProvenance(t *testing.T) {
 	events := make([]string, 0, 3)
 	database := setupTaskSubmissionDatabase(t, true, &events)

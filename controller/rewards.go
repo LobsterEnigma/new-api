@@ -61,8 +61,9 @@ func DrawReward(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Version   int    `json:"version"`
-		RequestID string `json:"request_id"`
+		Version      int    `json:"version"`
+		RequestID    string `json:"request_id"`
+		ExpectedCost *int   `json:"expected_cost"`
 	}
 	id, err := strconv.Atoi(c.Param("id"))
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2048)
@@ -70,7 +71,7 @@ func DrawReward(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	result, err := model.DrawReward(c.GetInt("id"), id, input.Version, input.RequestID)
+	result, err := model.DrawReward(c.GetInt("id"), id, input.Version, input.RequestID, input.ExpectedCost)
 	if err != nil {
 		rewardError(c, err)
 		return

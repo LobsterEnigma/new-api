@@ -17,8 +17,11 @@ type RewardView struct {
 	Threshold int           `json:"threshold"`
 	Fixed     int           `json:"fixed"`
 	RateBPS   int           `json:"rate_bps"`
-	Used      int64         `json:"used"`
-	Spend     int           `json:"spend"`
+	RewardSpendRules
+	EffectiveCost int   `json:"effective_cost"`
+	FreeUsed      int64 `json:"free_used"`
+	Used          int64 `json:"used"`
+	Spend         int   `json:"spend"`
 }
 
 func ListRewardCampaigns() ([]RewardCampaign, error) {
@@ -45,19 +48,24 @@ func PersonalRewards(uid int) ([]RewardView, []RewardEntry, error) {
 		if !r.Eligible(uid) {
 			continue
 		}
-		view := RewardView{ID: r.ID, Version: r.Version, Title: r.Title, StartAt: r.StartAt, EndAt: r.EndAt, Kind: r.Kind, Enabled: r.Enabled, Settled: r.Settled, Cost: r.Cost, DrawLimit: r.DrawLimit, Prizes: []RewardPrize{}, Threshold: r.Threshold, Fixed: r.Fixed, RateBPS: r.RateBPS}
+		view := RewardView{ID: r.ID, Version: r.Version, Title: r.Title, StartAt: r.StartAt, EndAt: r.EndAt, Kind: r.Kind, Enabled: r.Enabled, Settled: r.Settled, Cost: r.Cost, DrawLimit: r.DrawLimit, Prizes: []RewardPrize{}, Threshold: r.Threshold, Fixed: r.Fixed, RateBPS: r.RateBPS, RewardSpendRules: r.RewardSpendRules}
 		for _, p := range r.Prizes {
 			view.Prizes = append(view.Prizes, RewardPrize{Name: p.Name, Quota: p.Quota})
 		}
 		if err := DB.Model(&RewardEntry{}).Where("campaign_id = ? AND user_id = ?", r.ID, uid).Count(&view.Used).Error; err != nil {
 			return nil, nil, err
 		}
-		if r.Kind == RewardRebate && r.StartAt <= common.GetTimestamp() {
-			totals, err := r.netSpend([]int{uid})
+		if r.tracksSpend() && r.StartAt <= common.GetTimestamp() {
+			totals, err := r.netSpend(DB, []int{uid})
 			if err != nil {
 				return nil, nil, err
 			}
 			view.Spend = totals[uid]
+		}
+		var err error
+		view.EffectiveCost, view.FreeUsed, err = r.drawQuote(DB, uid, view.Spend)
+		if err != nil {
+			return nil, nil, err
 		}
 		views = append(views, view)
 	}
