@@ -19,13 +19,31 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { formatQuotaWithCurrency, getCurrencyLabel } from '@/lib/currency'
+import { formatNumber, quotaUnitsToDollars } from '@/lib/format'
+
+import { rebateInput } from '../lib/campaign'
 
 export function useRewardFormat() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  // Keep adjacent quota units distinguishable even at small exchange rates.
+  const unit = quotaUnitsToDollars(1)
+  const digits = Math.max(8, Math.ceil(-Math.log10(unit)) + 2)
   return {
     count: (value: number) => formatNumber(value, locale),
+    wallet: (value: number) => {
+      // Intl supports at most 100 fraction digits; extreme units need exact text.
+      if (digits > 100 || !Number.isFinite(unit)) {
+        return `${getCurrencyLabel()} ${value === 0 ? '0' : rebateInput(value)}`
+      }
+      return formatQuotaWithCurrency(value, {
+        locale,
+        digitsLarge: digits,
+        digitsSmall: digits,
+        abbreviate: false,
+      })
+    },
     quota: (value: number) =>
       t('{{amount}} quota units', { amount: formatNumber(value, locale) }),
     percent: (bps: number) => `${formatNumber(bps / 100, locale)}%`,

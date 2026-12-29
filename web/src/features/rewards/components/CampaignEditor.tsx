@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -35,6 +35,7 @@ import {
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { getServerErrorMessage } from '@/lib/server-error-message'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { saveCampaign } from '../api'
 import {
@@ -60,9 +61,21 @@ export function CampaignEditor(props: Props) {
   const locked = c?.kind === 'rebate' && props.now >= c.start_at
   const form = useForm<CampaignForm>({
     defaultValues: campaignDefaults(c),
-    resolver: zodResolver(campaignSchema),
+    // Locked campaigns submit only the switch, never the disabled amounts.
+    resolver: locked ? undefined : zodResolver(campaignSchema),
   })
   const kind = useWatch({ control: form.control, name: 'kind' })
+  const currency = useSystemConfigStore((state) => state.config.currency)
+  const [initialCurrency] = useState(currency)
+  const currencyChanged =
+    kind === 'rebate' &&
+    (initialCurrency.quotaDisplayType !== currency.quotaDisplayType ||
+      initialCurrency.quotaPerUnit !== currency.quotaPerUnit ||
+      initialCurrency.usdExchangeRate !== currency.usdExchangeRate ||
+      initialCurrency.customCurrencyExchangeRate !==
+        currency.customCurrencyExchangeRate ||
+      initialCurrency.customCurrencySymbol !== currency.customCurrencySymbol)
+  const blocked = currencyChanged && !locked
   const save = useMutation({
     mutationFn: saveCampaign,
     meta: { errorToast: false },
@@ -74,18 +87,32 @@ export function CampaignEditor(props: Props) {
     },
   })
   function onSubmit(data: CampaignForm) {
+    if (blocked) return
     save.mutate(locked ? { ...c, enabled: data.enabled } : toCampaign(data, c))
   }
   return (
     <Dialog
       open
       title={c ? t('Edit campaign') : t('Create campaign')}
-      description={t('Use whole quota units and local time.')}
+      description={
+        kind === 'rebate'
+          ? t(
+              'Enter amounts in the wallet currency. Check the effective amounts before saving. Times are local.'
+            )
+          : t('Use whole quota units and local time.')
+      }
       onOpenChange={(open) => {
         if (!open && !save.isPending) props.onClose()
       }}
       footer={
         <div className='flex w-full flex-wrap items-center justify-end gap-2'>
+          {blocked && (
+            <p role='alert' className='text-destructive'>
+              {t(
+                'Wallet settings changed. Reopen the editor to check amounts.'
+              )}
+            </p>
+          )}
           {save.isError && (
             <p role='alert' className='text-destructive w-full wrap-anywhere'>
               {getServerErrorMessage(save.error)}
@@ -98,7 +125,11 @@ export function CampaignEditor(props: Props) {
           >
             {t('Cancel')}
           </Button>
-          <Button type='submit' form={formId} disabled={save.isPending}>
+          <Button
+            type='submit'
+            form={formId}
+            disabled={save.isPending || blocked}
+          >
             {save.isPending ? t('Saving...') : t('Save')}
           </Button>
         </div>
@@ -141,6 +172,11 @@ export function CampaignEditor(props: Props) {
                     <FormControl>
                       <NativeSelect
                         {...field}
+                        onChange={(e) => {
+                          // Gifts and rebates use different input units for fixed awards.
+                          form.setValue('fixed', '')
+                          field.onChange(e)
+                        }}
                         disabled={!!c}
                         className='w-full'
                       >
@@ -196,7 +232,7 @@ export function CampaignEditor(props: Props) {
                 type='number'
               />
             )}
-            {kind === 'rebate' && (
+            {kind === 'rebate' && !currencyChanged && (
               <RebateFields disabled={locked || save.isPending} />
             )}
           </fieldset>

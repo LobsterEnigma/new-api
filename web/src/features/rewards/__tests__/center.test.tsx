@@ -24,6 +24,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { RewardsCenter } from '..'
 import { getRewards, getWalletRebates } from '../api'
@@ -42,7 +46,12 @@ const draw = {
   prizes: [{ name: 'Gold', quota: 100, bps: 125 }],
 }
 
-afterEach(() => useAuthStore.getState().auth.setUser(null))
+afterEach(() => {
+  useAuthStore.getState().auth.setUser(null)
+  useSystemConfigStore
+    .getState()
+    .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
+})
 async function openCenter(campaigns: unknown[], history: unknown[] = []) {
   const user = userEvent.setup()
   const refresh = vi.fn()
@@ -69,9 +78,8 @@ it('shows personal remaining attempts and prizes without public odds or social d
   expect(card.getByRole('button', { name: 'Free draw' })).toBeEnabled()
   expect(card.getByText('Draws left: 2 / 2')).toBeVisible()
   expect(card.getByText('Gold')).toBeVisible()
-  expect(
-    card.getByText(/Prize eligibility and chances may vary by account/)
-  ).toBeVisible()
+  expect(card.getByText('A prize is not guaranteed.')).toBeVisible()
+  expect(card.queryByText(/may vary by account/)).not.toBeInTheDocument()
   expect(card.queryByText('Recent draws')).not.toBeInTheDocument()
   expect(screen.queryByRole('tab', { name: 'Manage' })).not.toBeInTheDocument()
 })
@@ -202,6 +210,46 @@ const spendDraw = {
   free_limit: 2,
   spend_groups: ['vip', 'pro'],
 }
+
+it('keeps ten free misses to one draw and one personal result refresh per turn', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { cost: 0, reward: 0 } },
+  })
+  const campaign = { ...draw, draw_limit: 10 }
+  const { user, client, get, refresh } = await openCenter([campaign])
+  const key = ['rewards', undefined, 'rebates']
+  client.setQueryData(key, [])
+  const card = within(await screen.findByRole('article'))
+  for (let i = 1; i <= 10; i++) {
+    get.mockResolvedValueOnce({
+      data: { success: true, data: { campaigns: [{ ...campaign, used: i }] } },
+    })
+    await user.click(await card.findByRole('button', { name: 'Free draw' }))
+    await card.findByText(`Draws left: ${10 - i} / 10`)
+    await card.findByRole('status')
+  }
+  expect(post).toHaveBeenCalledTimes(10)
+  expect(get).toHaveBeenCalledTimes(11)
+  expect(refresh).not.toHaveBeenCalled()
+  expect(client.getQueryState(key)?.isInvalidated).toBe(false)
+  expect(card.getByRole('button', { name: 'Free draw' })).toBeDisabled()
+})
+
+it('shows a local 429 hint without extra requests or automatic retry', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockRejectedValue({ response: { status: 429 } })
+  const { user, get, refresh } = await openCenter([
+    { ...spendDraw, spend: 300, effective_cost: 0 },
+  ])
+  await user.click(await screen.findByRole('button', { name: 'Free draw' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Too many requests'
+  )
+  expect(post).toHaveBeenCalledOnce()
+  expect(get).toHaveBeenCalledOnce()
+  expect(refresh).not.toHaveBeenCalled()
+})
 
 it('clears the paid dialog when the quoted price becomes free and then paid again', async () => {
   const campaign = { ...spendDraw, spend: 100, effective_cost: 25 }
@@ -369,9 +417,9 @@ it('shows only the capped payout and matching groups without a personal group lo
     },
   ])
   const card = within(await screen.findByRole('article'))
-  expect(card.getByText('Rebate: 30 quota units')).toBeVisible()
-  expect(card.queryByText(/75 quota units/)).not.toBeInTheDocument()
-  expect(card.getByText('Rebate cap per user: 30 quota units')).toBeVisible()
+  expect(card.getByText('Rebate: $0.00006')).toBeVisible()
+  expect(card.queryByText(/0\.00015|quota units/)).not.toBeInTheDocument()
+  expect(card.getByText('Rebate cap per user: $0.00006')).toBeVisible()
   expect(card.getByText('Spend groups: vip, pro')).toBeVisible()
   expect(get).not.toHaveBeenCalledWith('/api/group')
 })
@@ -386,6 +434,54 @@ const entry = {
   prize: '',
   created_at: 1,
 }
+it('shows legacy rebate terms and credits in the same wallet units as the spend', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 7,
+    },
+  })
+  const { user } = await openCenter(
+    [{ ...draw, kind: 'rebate', threshold: 20, spend: 21, fixed: 30 }],
+    [{ ...entry, kind: 'rebate', reward: 30, spend: 21 }]
+  )
+  const card = within(await screen.findByRole('article'))
+  expect(card.getByText('Net spend: ¥0.000294 / ¥0.00028')).toBeVisible()
+  expect(card.getByText('Rebate: ¥0.00042')).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'History' }))
+  expect(await screen.findByText(/\+¥0.00042/)).toBeVisible()
+  expect(screen.getByText('Net spend: ¥0.000294')).toBeVisible()
+})
+
+it('shows a one-unit credit in history and the editor preview at a tiny custom rate', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CUSTOM',
+      customCurrencyExchangeRate: 0.0001,
+      customCurrencySymbol: 'pts',
+    },
+  })
+  useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
+  const { user } = await openCenter(
+    [{ ...draw, kind: 'rebate', threshold: 2, spend: 1, fixed: 1 }],
+    [{ ...entry, kind: 'rebate', reward: 1, spend: 2 }]
+  )
+  const card = await screen.findByRole('article')
+  expect
+    .soft(card)
+    .toHaveTextContent('Net spend: pts 0.0000000002 / pts 0.0000000004')
+  await user.click(screen.getByRole('tab', { name: 'History' }))
+  expect
+    .soft(await screen.findByText(/\+pts/))
+    .toHaveTextContent('+pts 0.0000000002')
+  await user.click(screen.getByRole('tab', { name: 'Manage' }))
+  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  const dialog = screen.getByRole('dialog', { name: 'Edit campaign' })
+  expect(dialog).toHaveTextContent('Effective amount: pts 0.0000000002')
+})
+
 it('shows an empty campaign state and supports keyboard access to private history', async () => {
   const { user } = await openCenter([], [entry])
   expect(await screen.findByText('No campaigns available')).toBeVisible()
@@ -436,6 +532,12 @@ it('allows an admin to pause a running rebate without changing its locked terms'
   const dialog = within(screen.getByRole('dialog', { name: 'Edit campaign' }))
   expect(dialog.getByLabelText('Title')).toBeDisabled()
   expect(dialog.getByLabelText(/Rebate cap/)).toBeDisabled()
+  expect(dialog.getByLabelText(/Net spend threshold.*USD/)).toHaveDisplayValue(
+    '0.0001'
+  )
+  expect(dialog.getByLabelText(/Fixed amount.*USD/)).toHaveDisplayValue(
+    '0.00002'
+  )
   expect(dialog.getByLabelText('Spend groups')).toBeDisabled()
   expect(dialog.getByText('old')).toBeVisible()
   await user.click(dialog.getByRole('switch', { name: 'Enabled' }))
@@ -445,6 +547,49 @@ it('allows an admin to pause a running rebate without changing its locked terms'
       ...campaign,
       enabled: false,
     })
+  )
+})
+
+it('converts a CNY 20 threshold, fractional fixed rebate and cap before saving', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 7,
+    },
+  })
+  useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: {} } })
+  const { user, get } = await openCenter([])
+  await user.click(screen.getByRole('tab', { name: 'Manage' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Create campaign' })
+  )
+  const dialog = within(screen.getByRole('dialog', { name: 'Create campaign' }))
+  get.mockResolvedValueOnce({ data: { success: true, data: [] } })
+  await user.selectOptions(dialog.getByLabelText('Type'), 'rebate')
+  await user.type(dialog.getByLabelText('Title'), 'Winter')
+  await user.type(dialog.getByLabelText(/Net spend threshold/), '20')
+  await user.type(dialog.getByLabelText(/Rebate cap per user/), '10')
+  await user.type(dialog.getByLabelText(/Fixed amount/), '3.5')
+  expect(dialog.getByLabelText(/Net spend threshold.*CNY/)).toHaveDisplayValue(
+    '20'
+  )
+  expect(dialog.getByText(/¥20\.000008/)).toBeVisible()
+  expect(dialog.getByText(/¥9\.99999/)).toBeVisible()
+  expect(dialog.queryByText(/Use whole quota units/)).not.toBeInTheDocument()
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/rewards/admin',
+      expect.objectContaining({
+        threshold: 1428572,
+        rebate_cap: 714285,
+        fixed: 250000,
+      })
+    )
   )
 })
 
@@ -463,8 +608,8 @@ it('creates a capped rebate and keeps selected groups across mode changes', asyn
   get.mockResolvedValueOnce({ data: { success: true, data: ['vip', 'pro'] } })
   await user.selectOptions(dialog.getByLabelText('Type'), 'rebate')
   await user.type(dialog.getByLabelText('Title'), 'Winter')
-  await user.type(dialog.getByLabelText('Net spend threshold'), '100')
-  const cap = dialog.getByLabelText('Rebate cap per user (0 = unlimited)')
+  await user.type(dialog.getByLabelText(/Net spend threshold.*USD/), '100')
+  const cap = dialog.getByLabelText(/Rebate cap per user.*USD/)
   expect(cap).toHaveDisplayValue('')
   await user.type(cap, '12')
   const groups = dialog.getByLabelText('Spend groups')
@@ -481,7 +626,8 @@ it('creates a capped rebate and keeps selected groups across mode changes', asyn
       '/api/rewards/admin',
       expect.objectContaining({
         rate_bps: 1500,
-        rebate_cap: 12,
+        threshold: 50000000,
+        rebate_cap: 6000000,
         spend_groups: ['vip', 'pro'],
       })
     )

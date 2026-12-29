@@ -26,7 +26,7 @@ import type { Entry } from '../types'
 
 export function RewardHistory(props: { entries: Entry[] }) {
   const { t } = useTranslation()
-  const { quota } = useRewardFormat()
+  const { quota, wallet } = useRewardFormat()
   if (!props.entries.length) return <EmptyState title={t('No Data')} />
   return (
     <ul className='divide-y'>
@@ -44,7 +44,7 @@ export function RewardHistory(props: { entries: Entry[] }) {
           <div className='min-w-0 sm:text-end'>
             <p>
               {entry.reward
-                ? `${entry.prize} +${quota(entry.reward)}`
+                ? `${entry.prize} +${entry.kind === 'rebate' ? wallet(entry.reward) : quota(entry.reward)}`
                 : t('No prize')}
             </p>
             {entry.kind === 'draw' && (
@@ -54,7 +54,7 @@ export function RewardHistory(props: { entries: Entry[] }) {
             )}
             {entry.kind === 'rebate' && (
               <p className='text-muted-foreground text-xs'>
-                {t('Net spend')}: {quota(entry.spend)}
+                {t('Net spend')}: {wallet(entry.spend)}
               </p>
             )}
             {entry.kind === 'gift' && (

@@ -24,19 +24,21 @@ import { useRewardFormat } from '../hooks/use-reward-format'
 import type { Campaign } from '../types'
 
 function SpendGoal(props: {
+  rebate?: boolean
   label?: string
   spend: number
   threshold: number
 }) {
   const { t } = useTranslation()
-  const { quota } = useRewardFormat()
+  const { quota, wallet } = useRewardFormat()
+  const amount = props.rebate ? wallet : quota
   return (
     <div className='space-y-1 text-xs'>
       {props.label && <p className='font-medium'>{props.label}</p>}
       <p>
         {t('Net spend: {{spend}} / {{threshold}}', {
-          spend: quota(props.spend),
-          threshold: quota(props.threshold),
+          spend: amount(props.spend),
+          threshold: amount(props.threshold),
         })}
       </p>
       <Progress
@@ -66,7 +68,7 @@ export function SpendProgress(props: { campaign: Campaign }) {
         })}
       </p>
       {c.kind === 'rebate' && (
-        <SpendGoal spend={spend} threshold={c.threshold} />
+        <SpendGoal rebate spend={spend} threshold={c.threshold} />
       )}
       {entry > 0 && (
         <SpendGoal

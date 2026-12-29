@@ -31,7 +31,7 @@ type Props = { campaign: Campaign; now: number; onRefresh: () => void }
 
 function Rebate(props: { campaign: Campaign }) {
   const { t } = useTranslation()
-  const { quota, percent } = useRewardFormat()
+  const { wallet: quota, percent } = useRewardFormat()
   const c = props.campaign
   const cap = c.rebate_cap ?? 0
   const fixed = cap > 0 ? Math.min(c.fixed, cap) : c.fixed
@@ -89,9 +89,7 @@ export function CampaignCard(props: Props) {
         {c.kind === 'draw' && (
           <>
             <p className='text-muted-foreground text-xs leading-relaxed'>
-              {t(
-                'Prize eligibility and chances may vary by account. A prize is not guaranteed.'
-              )}
+              {t('A prize is not guaranteed.')}
             </p>
             <SpendProgress campaign={c} />
             <ul className='bg-muted/50 space-y-1.5 rounded-lg p-3'>

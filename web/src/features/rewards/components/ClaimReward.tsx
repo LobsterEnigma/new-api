@@ -22,7 +22,11 @@ import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
-import { getServerErrorMessage } from '@/lib/server-error-message'
+import {
+  getServerErrorMessage,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { claim } from '../api'
 import { useRewardFormat } from '../hooks/use-reward-format'
@@ -37,6 +41,12 @@ export function ClaimReward(props: Props) {
   const [quote, setQuote] = useState<number | null>(null)
   if (quote !== null && quote !== cost) setQuote(null)
   const client = useQueryClient()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const refreshResults = () =>
+    client.invalidateQueries({
+      queryKey: ['rewards', userId, 'self'],
+      exact: true,
+    })
   const requestId = useRef<string | null>(null)
   const mutation = useMutation({
     mutationFn: (expectedCost: number) => {
@@ -45,18 +55,23 @@ export function ClaimReward(props: Props) {
       return claim(c, requestId.current, expectedCost)
     },
     meta: { errorToast: false },
-    onError: async () => {
+    retry: false,
+    onError: async (error) => {
       setQuote(null)
+      if (getServerErrorStatus(error) === 429) return
       // A refund or a concurrent draw can change eligibility or the quoted price.
       if (c.draw_threshold || c.free_threshold) {
-        await client.invalidateQueries({ queryKey: ['rewards'] })
+        await refreshResults()
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (entry, expectedCost) => {
       setQuote(null)
       requestId.current = null
-      props.onRefresh()
-      await client.invalidateQueries({ queryKey: ['rewards'] })
+      // A free miss changes the attempt count, not the balance or rebate spend.
+      if ((entry.cost ?? expectedCost) > 0 || entry.reward > 0) {
+        props.onRefresh()
+      }
+      await refreshResults()
     },
   })
 
@@ -105,7 +120,9 @@ export function ClaimReward(props: Props) {
       </Button>
       {mutation.isError && (
         <p role='alert' className='text-destructive'>
-          {getServerErrorMessage(mutation.error)}
+          {getServerErrorStatus(mutation.error) === 429
+            ? t('Too many requests')
+            : getServerErrorMessage(mutation.error)}
         </p>
       )}
       {mutation.isSuccess && (

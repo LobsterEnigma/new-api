@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { getCurrencyLabel } from '@/lib/currency'
 
 import { useRewardFormat } from '../hooks/use-reward-format'
 import {
@@ -45,6 +46,8 @@ import {
   emptyPrize,
   isValidPercent,
   maxDrawAdjustments,
+  type RebateField,
+  rebateUnits,
 } from '../lib/campaign'
 import { SpendGroupsField } from './SpendGroupsField'
 
@@ -53,6 +56,7 @@ type FieldProps = {
   label: string
   type?: ComponentProps<'input'>['type']
   step?: number
+  inputMode?: ComponentProps<'input'>['inputMode']
   maxLength?: number
 }
 export function CampaignField(props: FieldProps) {
@@ -69,6 +73,7 @@ export function CampaignField(props: FieldProps) {
               {...field}
               type={props.type}
               step={props.step}
+              inputMode={props.inputMode}
               maxLength={props.maxLength}
               className='h-9'
             />
@@ -262,6 +267,35 @@ function WinRatePreview(props: { total: number; index: number }) {
   )
 }
 
+function RebateAmountField({
+  name,
+  label,
+}: {
+  name: RebateField
+  label: string
+}) {
+  const { t } = useTranslation()
+  const { wallet } = useRewardFormat()
+  const { control } = useFormContext<CampaignForm>()
+  const value = useWatch({ control, name })
+  // A number input turns malformed text into '', which means no cap.
+  const units = rebateUnits(name, value)
+  return (
+    <div className='min-w-0 space-y-1'>
+      <CampaignField
+        name={name}
+        label={`${label} (${getCurrencyLabel()})`}
+        type='text'
+        inputMode='decimal'
+      />
+      {Number.isFinite(units) && units > 0 && (
+        <p className='text-muted-foreground text-xs tabular-nums'>
+          {t('Effective amount: {{amount}}', { amount: wallet(units) })}
+        </p>
+      )}
+    </div>
+  )
+}
 export function RebateFields(props: { disabled: boolean }) {
   const { t } = useTranslation()
   const { control } = useFormContext<CampaignForm>()
@@ -269,15 +303,10 @@ export function RebateFields(props: { disabled: boolean }) {
   return (
     <>
       <div className='grid gap-3 sm:grid-cols-2'>
-        <CampaignField
-          name='threshold'
-          label={t('Net spend threshold')}
-          type='number'
-        />
-        <CampaignField
+        <RebateAmountField name='threshold' label={t('Net spend threshold')} />
+        <RebateAmountField
           name='rebateCap'
           label={t('Rebate cap per user (0 = unlimited)')}
-          type='number'
         />
       </div>
       <SpendGroupsField disabled={props.disabled} />
@@ -302,7 +331,7 @@ export function RebateFields(props: { disabled: boolean }) {
           )}
         />
         {mode === 'fixed' ? (
-          <CampaignField name='fixed' label={t('Fixed amount')} type='number' />
+          <RebateAmountField name='fixed' label={t('Fixed amount')} />
         ) : (
           <CampaignField
             name='rate'

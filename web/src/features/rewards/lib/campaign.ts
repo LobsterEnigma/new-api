@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 import { z } from 'zod'
 
+import { getCurrencyDisplay } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 import { parseTimestampFromInput } from '@/lib/format'
 
@@ -26,6 +27,81 @@ import type { Campaign } from '../types'
 
 export const maxDrawAdjustments = 100
 const maxQuota = 2147483647
+// Leave room for plain-decimal defaults even at extreme finite wallet ratios.
+const maxDecimalDigits = 768
+
+// Only the numeric wallet settings can have an exponent. User input is
+// length-bounded and checked for plain decimal syntax before conversion.
+function decimalFraction(value: string) {
+  const [mantissa, exponent = '0'] = value.split('e')
+  const [whole, fraction = ''] = mantissa.split('.')
+  const scale = fraction.length - Number(exponent)
+  return {
+    numerator: BigInt(whole + fraction) * 10n ** BigInt(Math.max(0, -scale)),
+    denominator: 10n ** BigInt(Math.max(0, scale)),
+  }
+}
+
+function walletUnit() {
+  const { config, meta } = getCurrencyDisplay()
+  if (meta.kind === 'tokens') {
+    return { numerator: 1n, denominator: 1n, tokens: true }
+  }
+  if (
+    !Number.isFinite(meta.exchangeRate) ||
+    !Number.isFinite(config.quotaPerUnit)
+  ) {
+    return null
+  }
+  const rate = decimalFraction(String(meta.exchangeRate))
+  const quota = decimalFraction(String(config.quotaPerUnit))
+  if (quota.numerator <= 0n || rate.numerator <= 0n) {
+    return null
+  }
+  return {
+    numerator: rate.numerator * quota.denominator,
+    denominator: rate.denominator * quota.numerator,
+    tokens: false,
+  }
+}
+
+// For repeating ratios round defaults in the opposite direction to saving:
+// just below the threshold or just above the cap, within a fraction of a unit.
+export function rebateInput(units = 0, roundUp = false): string {
+  if (!units) return ''
+  const unit = walletUnit()
+  if (!unit || !Number.isSafeInteger(units)) return '-'
+  const places = Math.max(12, unit.denominator.toString().length + 2)
+  const scaled = BigInt(units) * unit.numerator * 10n ** BigInt(places)
+  const rounded =
+    (scaled + (roundUp ? unit.denominator - 1n : 0n)) / unit.denominator
+  const digits = rounded.toString().padStart(places + 1, '0')
+  return `${digits.slice(0, -places)}.${digits.slice(-places)}`.replace(
+    /\.?0+$/,
+    ''
+  )
+}
+
+export type RebateField = 'threshold' | 'rebateCap' | 'fixed'
+export function rebateUnits(field: RebateField, value: string): number {
+  if (!value && field === 'rebateCap') return 0
+  if (value.length > maxDecimalDigits || !/^(?:\d+\.?\d*|\.\d+)$/.test(value)) {
+    return Number.NaN
+  }
+  const amount = decimalFraction(value)
+  if (amount.numerator === 0n) return field === 'rebateCap' ? 0 : Number.NaN
+  const unit = walletUnit()
+  if (!unit) return Number.NaN
+  const numerator = amount.numerator * unit.denominator
+  const denominator = amount.denominator * unit.numerator
+  const remainder = numerator % denominator
+  if (unit.tokens && remainder !== 0n) return Number.NaN
+  let units = numerator / denominator
+  if (field === 'threshold' && remainder > 0n) units++
+  if (field === 'fixed' && remainder * 2n >= denominator) units++
+  return units >= 1n && units <= BigInt(maxQuota) ? Number(units) : Number.NaN
+}
+
 function integer(value: string, min = 1, max = maxQuota): boolean {
   return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max
 }
@@ -205,14 +281,19 @@ export const campaignSchema = z
       return
     }
     if (data.kind === 'rebate') {
-      if (data.rebateCap && !integer(data.rebateCap, 0)) {
-        error(['rebateCap'], t('Enter a whole number from 0 to 2147483647'))
+      for (const field of ['threshold', 'rebateCap', 'fixed'] as const) {
+        if (field === 'fixed' && data.mode === 'rate') continue
+        if (!Number.isFinite(rebateUnits(field, data[field]))) {
+          error(
+            [field],
+            t('Enter a valid wallet amount. Check the amount and precision.')
+          )
+        }
       }
-      if (!integer(data.threshold)) error(['threshold'], amountError)
-      if (data.mode === 'rate') {
-        if (!isValidPercent(data.rate)) error(['rate'], percentError)
-        return
+      if (data.mode === 'rate' && !isValidPercent(data.rate)) {
+        error(['rate'], percentError)
       }
+      return
     }
     if (!integer(data.fixed)) error(['fixed'], amountError)
   })
@@ -244,11 +325,11 @@ export function campaignDefaults(c?: Campaign): CampaignForm {
       quota: String(p.quota),
       percent: String((p.bps ?? 0) / 100),
     })) ?? [emptyPrize],
-    threshold: String(c?.threshold || ''),
-    rebateCap: String(c?.rebate_cap || ''),
+    threshold: rebateInput(c?.threshold),
+    rebateCap: rebateInput(c?.rebate_cap, true),
     spendGroups: c?.spend_groups ?? [],
     mode: c?.rate_bps ? 'rate' : 'fixed',
-    fixed: String(c?.fixed || ''),
+    fixed: c?.kind === 'rebate' ? rebateInput(c.fixed) : String(c?.fixed || ''),
     rate: c?.rate_bps ? String(c.rate_bps / 100) : '',
   }
 }
@@ -269,7 +350,10 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
   const rate = rebate && data.mode === 'rate'
   const drawThreshold = draw ? Number(data.drawThreshold) : 0
   const freeThreshold = draw ? Number(data.freeThreshold) : 0
-  const rebateCap = rebate ? Number(data.rebateCap) : 0
+  const rebateCap = rebate ? rebateUnits('rebateCap', data.rebateCap) : 0
+  let fixed = 0
+  if (rebate && !rate) fixed = rebateUnits('fixed', data.fixed)
+  if (data.kind === 'gift') fixed = Number(data.fixed)
   const tracksSpend = rebate || drawThreshold > 0 || freeThreshold > 0
   return {
     id: c?.id ?? 0,
@@ -297,7 +381,7 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
           bps: basisPoints(p.percent),
         }))
       : [],
-    threshold: rebate ? Number(data.threshold) : 0,
+    threshold: rebate ? rebateUnits('threshold', data.threshold) : 0,
     ...(rebateCap > 0 && { rebate_cap: rebateCap }),
     ...(drawThreshold > 0 && { draw_threshold: drawThreshold }),
     ...(freeThreshold > 0 && { free_threshold: freeThreshold }),
@@ -305,7 +389,7 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
       Number(data.freeLimit) > 0 && { free_limit: Number(data.freeLimit) }),
     ...(tracksSpend &&
       data.spendGroups.length > 0 && { spend_groups: data.spendGroups }),
-    fixed: draw || rate ? 0 : Number(data.fixed),
+    fixed,
     rate_bps: rate ? basisPoints(data.rate) : 0,
   }
 }

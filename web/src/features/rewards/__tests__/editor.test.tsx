@@ -17,11 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { CampaignEditor } from '../components/CampaignEditor'
 import type { Campaign } from '../types'
@@ -60,6 +64,115 @@ function openEditor(campaign?: Campaign) {
   return user
 }
 
+it('does not clear the payout cap when an incomplete number is typed', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+  const user = openEditor({
+    ...draw,
+    kind: 'rebate',
+    start_at: 100,
+    cost: 0,
+    threshold: 500000,
+    fixed: 250000,
+    prizes: [],
+    rebate_cap: 100000,
+  })
+  const cap = screen.getByLabelText(/Rebate cap per user/)
+  await user.clear(cap)
+  await user.type(cap, '1e')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(cap).toHaveAttribute('aria-invalid', 'true'))
+  expect(put).not.toHaveBeenCalled()
+})
+
+it('can pause a locked fractional rebate after switching to tokens without relabeling its amounts', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const campaign: Campaign = {
+    ...draw,
+    kind: 'rebate',
+    cost: 0,
+    draw_limit: 0,
+    threshold: 10000000,
+    fixed: 250000,
+    rebate_cap: 1,
+    spend_groups: ['old'],
+    prizes: [],
+  }
+  const user = openEditor(campaign)
+  expect(screen.getByLabelText(/Fixed amount.*USD/)).toHaveDisplayValue('0.5')
+  await user.click(screen.getByRole('switch', { name: 'Enabled' }))
+  try {
+    act(() =>
+      useSystemConfigStore.getState().setConfig({
+        currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+      })
+    )
+    expect
+      .soft(screen.queryByText('Effective amount: 20'))
+      .not.toBeInTheDocument()
+    expect.soft(screen.queryByDisplayValue('0.5')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/rewards/admin/7', {
+        ...campaign,
+        enabled: false,
+      })
+    )
+  } finally {
+    act(() =>
+      useSystemConfigStore
+        .getState()
+        .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
+    )
+  }
+})
+
+it('blocks saving a rebate if the wallet exchange rate changes during editing', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+  const user = openEditor({
+    ...draw,
+    kind: 'rebate',
+    start_at: 100,
+    cost: 0,
+    threshold: 500000,
+    fixed: 250000,
+    prizes: [],
+  })
+  try {
+    act(() =>
+      useSystemConfigStore.getState().setConfig({
+        currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1000000 },
+      })
+    )
+    const save = screen.getByRole('button', { name: 'Save' })
+    await user.click(save)
+    expect(save).toBeDisabled()
+    expect(put).not.toHaveBeenCalled()
+  } finally {
+    act(() =>
+      useSystemConfigStore
+        .getState()
+        .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
+    )
+  }
+})
+
+it('does not reinterpret gift quota as a wallet rebate after changing types', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+  const user = openEditor()
+  const kind = screen.getByLabelText('Type')
+  await user.selectOptions(kind, 'gift')
+  await user.type(screen.getByLabelText('Gift amount'), '20')
+  await user.selectOptions(kind, 'rebate')
+  expect(screen.getByLabelText(/Fixed amount/)).toHaveDisplayValue('')
+})
 it('previews the adjusted total across prizes and saves only the configured user on a legacy draw', async () => {
   const put = vi
     .spyOn(api, 'put')

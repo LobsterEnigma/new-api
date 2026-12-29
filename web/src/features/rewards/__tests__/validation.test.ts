@@ -16,10 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { expect, it } from 'vitest'
+import { afterEach, expect, it } from 'vitest'
+
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { campaignDefaults, campaignSchema, toCampaign } from '../lib/campaign'
 
+afterEach(() =>
+  useSystemConfigStore
+    .getState()
+    .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
+)
+function tokens() {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+  })
+}
 const form = {
   ...campaignDefaults(),
   title: 'Winter',
@@ -89,6 +104,7 @@ it('requires explicit gift recipients and drops any stale draw settings', () => 
   })
 })
 it('uses either a fixed rebate or a rate, never both', () => {
+  tokens()
   const rebate = {
     ...form,
     kind: 'rebate',
@@ -117,6 +133,7 @@ const rebate = {
 it.each(['fixed', 'rate'])(
   'round-trips a %s rebate with a cap and trimmed request groups',
   (mode) => {
+    tokens()
     const spendGroups = [' vip ', '🚀'.repeat(64)]
     const data = campaignSchema.parse({
       ...rebate,
@@ -134,7 +151,7 @@ it.each(['fixed', 'rate'])(
 )
 it.each([
   { rebateCap: '-1' },
-  { rebateCap: '1.5' },
+  { rebateCap: '0.00000001' },
   { rebateCap: '2147483648' },
   { spendGroups: [' '] },
   { spendGroups: ['vip', ' vip'] },
@@ -158,6 +175,110 @@ it.each(['', '0'])(
     })
   }
 )
+
+it('uses fractional wallet amounts and never treats a tiny positive cap as unlimited', () => {
+  expect(
+    toCampaign(
+      campaignSchema.parse({
+        ...rebate,
+        threshold: '20.5',
+        rebateCap: '1.5',
+        fixed: '0.025',
+      })
+    )
+  ).toMatchObject({ threshold: 10250000, rebate_cap: 750000, fixed: 12500 })
+  for (const rebateCap of [
+    '0.000001',
+    '-0.001',
+    '1e-4',
+    'NaN',
+    'Infinity',
+    '4295',
+  ]) {
+    expect(campaignSchema.safeParse({ ...rebate, rebateCap }).success).toBe(
+      false
+    )
+  }
+  tokens()
+  expect(
+    campaignSchema.safeParse({ ...rebate, rebateCap: '1.5' }).success
+  ).toBe(false)
+})
+
+it('rounds long decimal wallet inputs directionally without converting through Number first', () => {
+  const preciseThreshold = campaignSchema.parse({
+    ...rebate,
+    threshold: '20.0000000000000001',
+    rebateCap: '',
+  })
+  expect(toCampaign(preciseThreshold).threshold).toBe(10000001)
+})
+
+it.each(['0.00000199999999999999999', `1.${'0'.repeat(1000)}`])(
+  'rejects a sub-unit or overlong cap instead of saving it (case %#)',
+  (rebateCap) => {
+    const result = campaignSchema.safeParse({ ...rebate, rebateCap })
+    expect(result.error?.issues[0].path).toEqual(['rebateCap'])
+  }
+)
+
+it('rejects even a tiny fractional token amount', () => {
+  tokens()
+  expect(
+    campaignSchema.safeParse({ ...rebate, fixed: '1.00000000000000001' })
+      .success
+  ).toBe(false)
+})
+
+it.each([
+  [3, 7],
+  [500000, 0.0001],
+  [500000, 1e-17],
+  [500000, 1e-60],
+])(
+  'round-trips old rebate units with %i units per USD and exchange rate %s',
+  (quotaPerUnit, customCurrencyExchangeRate) => {
+    const old = {
+      ...toCampaign(campaignSchema.parse(rebate)),
+      threshold: 2,
+      rebate_cap: 1,
+      fixed: 2147483647,
+    }
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CUSTOM',
+        quotaPerUnit,
+        customCurrencyExchangeRate,
+      },
+    })
+    expect(
+      toCampaign(campaignSchema.parse(campaignDefaults(old)), old)
+    ).toEqual(old)
+  }
+)
+
+it('keeps legacy raw amounts unchanged even below a cent in custom currencies', () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CUSTOM',
+      customCurrencyExchangeRate: 0.05,
+      customCurrencySymbol: 'pts',
+    },
+  })
+  const old = {
+    ...toCampaign(
+      campaignSchema.parse({ ...rebate, fixed: '0.0003', threshold: '0.0001' })
+    ),
+    threshold: 1,
+    rebate_cap: 2,
+    fixed: 1,
+  }
+  expect(toCampaign(campaignSchema.parse(campaignDefaults(old)), old)).toEqual(
+    old
+  )
+})
 
 const draw = {
   ...form,

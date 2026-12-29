@@ -24,14 +24,12 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { getWalletRebates } from '@/features/rewards/api'
 import { useRewardFormat } from '@/features/rewards/hooks/use-reward-format'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatTimestamp } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 export function WalletRebates() {
-  const { t, i18n } = useTranslation()
-  const { percent } = useRewardFormat()
+  const { t } = useTranslation()
+  const { percent, wallet: quota } = useRewardFormat()
   const userId = useAuthStore((s) => s.auth.user?.id ?? 0)
   const query = useQuery({
     queryKey: ['rewards', userId, 'rebates'],
@@ -48,16 +46,6 @@ export function WalletRebates() {
   if (!query.isFetchedAfterMount || query.isError || !query.data?.length) {
     return null
   }
-
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  // Keep spend and the threshold distinct even when one quota unit is missing.
-  const quota = (value: number) =>
-    formatQuotaWithCurrency(value, {
-      locale,
-      digitsLarge: 8,
-      digitsSmall: 8,
-      abbreviate: false,
-    })
 
   return (
     <section

@@ -243,6 +243,64 @@ it('preserves single-unit differences in wallet currency across language changes
   }
 })
 
+it('preserves ten decimal places for one quota unit at a tiny custom rate', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CUSTOM',
+      quotaPerUnit: 500000,
+      customCurrencyExchangeRate: 0.0001,
+      customCurrencySymbol: 'pts',
+    },
+  })
+  showRebates([
+    {
+      ...rebate,
+      spend: 2,
+      threshold: 1,
+      fixed: 1,
+      rate_bps: 0,
+      rebate_cap: 1,
+      estimated_rebate: 1,
+    },
+  ])
+  const row = await screen.findByRole('article', { name: rebate.title })
+  expect(row).toHaveTextContent(
+    'Net spend: pts 0.0000000004 / pts 0.0000000002'
+  )
+  expect(row).toHaveTextContent('Rebate cap per user: pts 0.0000000002')
+  expect(within(row).getByLabelText('Estimated rebate')).toHaveTextContent(
+    'pts 0.0000000002'
+  )
+})
+
+it.each([
+  [1e-100, 105],
+  [1e-320, 325],
+])(
+  'keeps adjacent wallet amounts distinct beyond Intl precision at rate %s',
+  async (rate, zeros) => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CUSTOM',
+        quotaPerUnit: 500000,
+        customCurrencyExchangeRate: rate,
+        customCurrencySymbol: 'pts',
+      },
+    })
+    showRebates([{ ...rebate, spend: 1, threshold: 2, rebate_cap: 0 }])
+    const row = await screen.findByRole('article', { name: rebate.title })
+    const prefix = `pts 0.${'0'.repeat(zeros)}`
+    expect(
+      within(row).getByText(`Net spend: ${prefix}2 / ${prefix}4`)
+    ).toBeVisible()
+    expect(within(row).getByLabelText('Estimated rebate')).toHaveTextContent(
+      /^pts 0$/
+    )
+  }
+)
+
 it('hides a cached estimate after a failed refresh and restores it only on success', async () => {
   const { client, get } = showRebates([rebate])
   await screen.findByRole('article')

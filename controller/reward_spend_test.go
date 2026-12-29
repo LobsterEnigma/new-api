@@ -79,6 +79,29 @@ func TestRewardWalletRebates(t *testing.T) {
 	assert.Zero(t, n)
 }
 
+// Match the CNY editor fixture (500,000 units/USD, 7 CNY/USD). Amounts on
+// the wire are whole units, not yuan. Exercise both sides of the threshold.
+func TestRewardWalletConvertedThreshold(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	now := common.GetTimestamp()
+	body := fmt.Sprintf(`{"kind":"rebate","title":"Winter","enabled":true,"start_at":%d,"end_at":%d,"threshold":1428572,"fixed":250000,"rebate_cap":714285}`, now-600, now+600)
+	res := callSubscriptionHandler(t, CreateReward, 3, 0, body)
+	require.Equal(t, true, res["success"], res)
+	for i, spend := range []int{21, 1428571, 1428572} {
+		uid := i + 1
+		require.NoError(t, db.Create(&model.Log{UserId: uid, Type: model.LogTypeConsume, CreatedAt: now, Quota: spend}).Error)
+		data := callSubscriptionHandler(t, MyWalletRebates, uid, 0, ``)
+		require.Equal(t, true, data["success"], data)
+		rows := data["data"].(map[string]any)["campaigns"].([]any)
+		require.Len(t, rows, 1)
+		row := rows[0].(map[string]any)
+		assert.EqualValues(t, spend, row["spend"])
+		assert.EqualValues(t, 1428572, row["threshold"])
+		assert.EqualValues(t, []int{0, 0, 250000}[i], row["estimated_rebate"])
+	}
+}
+
 func TestRewardWalletFixedPreview(t *testing.T) {
 	db := setupRewards(t)
 	require.NoError(t, db.AutoMigrate(&model.Task{}))
