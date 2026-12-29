@@ -184,6 +184,7 @@ func SetApiRouter(router *gin.Engine) {
 		// Personal results and admin rules must never pass through shared caches.
 		rewards := apiRouter.Group("/rewards", middleware.DisableCache())
 		rewards.GET("/self", middleware.UserAuth(), controller.MyRewards)
+		rewards.GET("/rebates", middleware.UserAuth(), controller.MyWalletRebates)
 		rewards.POST("/:id/draw", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.DrawReward)
 		rewards.GET("/admin", middleware.AdminAuth(), controller.AdminRewards)
 		rewards.POST("/admin", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.CreateReward)

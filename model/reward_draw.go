@@ -26,12 +26,38 @@ func (r *RewardCampaign) CheckWallet(balance int) error {
 	return nil
 }
 
-func (r *RewardCampaign) prizeFor(ticket int) RewardPrize {
-	for _, prize := range r.Prizes {
-		if ticket < prize.BPS {
+type drawOdds struct {
+	prizes  []RewardPrize
+	tickets int
+	weight  int
+}
+
+func (r *RewardCampaign) drawOdds(uid int) drawOdds {
+	odds := drawOdds{prizes: r.Prizes, tickets: 10000, weight: 1}
+	for _, adjustment := range r.DrawAdjustments {
+		if adjustment.UserID != uid {
+			continue
+		}
+		base := 0
+		for _, prize := range r.Prizes {
+			base += prize.BPS
+		}
+		// Each tier gets BPS * adjusted winning tickets out of 10000 * base.
+		// This preserves exact relative weights without rounding small tiers away.
+		odds.tickets = 10000 * base
+		odds.weight = base + adjustment.DeltaBPS
+		break
+	}
+	return odds
+}
+
+func (o drawOdds) prizeFor(ticket int) RewardPrize {
+	for _, prize := range o.prizes {
+		weight := prize.BPS * o.weight
+		if ticket < weight {
 			return prize
 		}
-		ticket -= prize.BPS
+		ticket -= weight
 	}
 	return RewardPrize{}
 }
@@ -53,7 +79,7 @@ func (r *RewardCampaign) drawQuote(db *gorm.DB, uid, spend int) (int, int64, err
 }
 
 // Recompute on the locked campaign. The submitted price records consent,
-// never the amount to charge. A missing quote is safe only for static prices.
+// never the amount to charge. Only an always-free draw may omit the quote.
 func (r *RewardCampaign) confirmPrice(tx *gorm.DB, uid int, expected *int) (int, error) {
 	spend := 0
 	if r.tracksSpend() {
@@ -73,7 +99,7 @@ func (r *RewardCampaign) confirmPrice(tx *gorm.DB, uid int, expected *int) (int,
 	if err != nil {
 		return 0, err
 	}
-	if (expected == nil && r.FreeThreshold > 0) || (expected != nil && *expected != cost) {
+	if (expected == nil && (cost > 0 || r.FreeThreshold > 0)) || (expected != nil && *expected != cost) {
 		return 0, common.NewMessage("Reward rules changed. Refresh and try again.")
 	}
 	// The caller checks wallet headroom and reserves only this effective price.
@@ -84,7 +110,7 @@ func (r *RewardCampaign) confirmPrice(tx *gorm.DB, uid int, expected *int) (int,
 	return 0, nil
 }
 
-// Replays return the first result before reevaluating time, fees or spend.
+// Replays return the first result before reevaluating terms or consent.
 func DrawReward(uid, id, version int, requestID string, expectedCost *int) (RewardEntry, error) {
 	var entry RewardEntry
 	key, err := uuid.Parse(requestID)
@@ -147,11 +173,12 @@ func DrawReward(uid, id, version int, requestID string, expectedCost *int) (Rewa
 		}
 		entry = RewardEntry{CampaignID: id, Version: r.Version, UserID: uid, Attempt: int(count) + 1, RequestID: requestID, Kind: r.Kind, Title: r.Title, CreatedAt: now, Cost: r.Cost, Reward: r.Fixed, Spend: waiverSpend}
 		if r.Kind == RewardDraw {
-			ticket, err := rand.Int(rand.Reader, big.NewInt(10000))
+			odds := r.drawOdds(uid)
+			ticket, err := rand.Int(rand.Reader, big.NewInt(int64(odds.tickets)))
 			if err != nil {
 				return err
 			}
-			prize := r.prizeFor(int(ticket.Int64()))
+			prize := odds.prizeFor(int(ticket.Int64()))
 			entry.Reward, entry.Prize = prize.Quota, prize.Name
 		}
 		if err := tx.Create(&entry).Error; err != nil {

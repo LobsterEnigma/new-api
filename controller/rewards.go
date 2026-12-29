@@ -48,6 +48,18 @@ func MyRewards(c *gin.Context) {
 	}
 	common.ApiSuccess(c, gin.H{"campaigns": campaigns, "history": history})
 }
+func MyWalletRebates(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	campaigns, err := model.WalletRebates(c.GetInt("id"))
+	if err != nil {
+		rewardError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"campaigns": campaigns})
+}
+
 func AdminRewards(c *gin.Context) {
 	campaigns, err := model.ListRewardCampaigns()
 	if err != nil {

@@ -24,6 +24,58 @@ type RewardView struct {
 	Spend         int   `json:"spend"`
 }
 
+type WalletRebate struct {
+	ID              int      `json:"id"`
+	Title           string   `json:"title"`
+	Kind            string   `json:"kind"`
+	Enabled         bool     `json:"enabled"`
+	StartAt         int64    `json:"start_at"`
+	EndAt           int64    `json:"end_at"`
+	SpendGroups     []string `json:"spend_groups,omitempty"`
+	Threshold       int      `json:"threshold"`
+	Fixed           int      `json:"fixed"`
+	RateBPS         int      `json:"rate_bps"`
+	RebateCap       int      `json:"rebate_cap"`
+	Spend           int      `json:"spend"`
+	EstimatedRebate int      `json:"estimated_rebate"`
+}
+
+// Wallet polling never loads history, participants' entries or draw terms.
+func WalletRebates(uid int) ([]WalletRebate, error) {
+	if uid <= 0 {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	now := common.GetTimestamp()
+	var campaigns []RewardCampaign
+	if err := DB.Where("kind = ? AND enabled = ? AND settled = ? AND start_at <= ? AND end_at > ?", RewardRebate, true, false, now, now).
+		Order("end_at, id").Find(&campaigns).Error; err != nil {
+		return nil, err
+	}
+	views := make([]WalletRebate, 0, len(campaigns))
+	for _, r := range campaigns {
+		if !r.Eligible(uid) {
+			continue
+		}
+		if !common.LogConsumeEnabled {
+			return nil, common.NewMessage("Reward unavailable")
+		}
+		sums, err := r.netSpend(DB, []int{uid})
+		if err != nil {
+			return nil, err
+		}
+		amount, err := r.rebateAmount(sums[uid])
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, WalletRebate{
+			ID: r.ID, Title: r.Title, Kind: r.Kind, Enabled: r.Enabled, StartAt: r.StartAt, EndAt: r.EndAt,
+			SpendGroups: r.SpendGroups, Threshold: r.Threshold, Fixed: r.Fixed, RateBPS: r.RateBPS,
+			RebateCap: r.RebateCap, Spend: sums[uid], EstimatedRebate: amount,
+		})
+	}
+	return views, nil
+}
+
 func ListRewardCampaigns() ([]RewardCampaign, error) {
 	var campaigns []RewardCampaign
 	err := DB.Order("id DESC").Find(&campaigns).Error

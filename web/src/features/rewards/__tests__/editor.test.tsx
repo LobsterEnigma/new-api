@@ -1,0 +1,175 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+
+import { CampaignEditor } from '../components/CampaignEditor'
+import type { Campaign } from '../types'
+
+const draw: Campaign = {
+  id: 7,
+  version: 2,
+  kind: 'draw',
+  title: 'Winter',
+  enabled: true,
+  start_at: 1,
+  end_at: 4102444800,
+  cost: 25,
+  draw_limit: 1,
+  threshold: 0,
+  fixed: 0,
+  rate_bps: 0,
+  prizes: [
+    { name: 'Gold', quota: 100, bps: 125 },
+    { name: 'Silver', quota: 10, bps: 700 },
+  ],
+}
+
+function openEditor(campaign?: Campaign) {
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <CampaignEditor
+        campaign={campaign}
+        now={10}
+        onClose={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
+  return user
+}
+
+it('previews the adjusted total across prizes and saves only the configured user on a legacy draw', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = openEditor(draw)
+  expect(screen.queryByLabelText('User ID')).not.toBeInTheDocument()
+  const add = screen.getByRole('button', { name: 'Add adjustment' })
+  add.focus()
+  await user.keyboard('{Enter}')
+  await user.type(screen.getByLabelText('User ID'), '42')
+  const delta = screen.getByLabelText('Change (percentage points)')
+  await user.type(delta, '+0.01')
+  expect(screen.getByText('Win rate: 8.26%')).toBeVisible()
+  await user.clear(delta)
+  await user.type(delta, '-8.25')
+  expect(screen.getByText('Win rate: 0%')).toBeVisible()
+  const silver = screen.getAllByLabelText('Probability (%)')[1]
+  await user.clear(silver)
+  await user.type(silver, '8')
+  expect(screen.getByText('Win rate: 1%')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/rewards/admin/7',
+      expect.objectContaining({
+        draw_adjustments: [{ user_id: 42, delta_bps: -825 }],
+        prizes: [draw.prizes[0], { ...draw.prizes[1], bps: 800 }],
+      })
+    )
+  )
+})
+
+it('hides the adjusted rate when a prize is incomplete or the base total exceeds 100%', async () => {
+  const user = openEditor({
+    ...draw,
+    draw_adjustments: [{ user_id: 42, delta_bps: -100 }],
+  })
+  const silver = screen.getAllByLabelText('Probability (%)')[1]
+  expect(screen.getByText('Win rate: 7.25%')).toBeVisible()
+  await user.clear(silver)
+  expect(screen.queryByText(/Win rate:/)).not.toBeInTheDocument()
+  await user.type(silver, '99')
+  expect(screen.queryByText(/Win rate:/)).not.toBeInTheDocument()
+})
+
+it('removes saved adjustments without changing the remaining user and clears the last one', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = openEditor({
+    ...draw,
+    draw_adjustments: [
+      { user_id: 12, delta_bps: 1 },
+      { user_id: 42, delta_bps: -25 },
+    ],
+  })
+  const group = within(screen.getByRole('group', { name: 'Win rate by user' }))
+  await user.click(group.getAllByRole('button', { name: 'Remove' })[0])
+  expect(group.getByLabelText('User ID')).toHaveDisplayValue('42')
+  expect(group.getByText('Win rate: 8%')).toBeVisible()
+  await user.click(group.getByRole('button', { name: 'Remove' }))
+  expect(group.queryByLabelText('User ID')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  expect(put.mock.calls[0][1]).not.toHaveProperty('draw_adjustments')
+})
+
+it('disables adding adjustments when 100 users are configured', () => {
+  openEditor({
+    ...draw,
+    draw_adjustments: Array.from({ length: 100 }, (_, i) => ({
+      user_id: i + 1,
+      delta_bps: 1,
+    })),
+  })
+  expect(screen.getByRole('button', { name: 'Add adjustment' })).toBeDisabled()
+})
+
+it('hides draw adjustments for gifts and blocks invalid changes before creating a draw', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const user = openEditor()
+  await user.type(screen.getByLabelText('Title'), 'Winter')
+  await user.type(screen.getByLabelText('Prize name'), 'Gold')
+  await user.type(screen.getByLabelText('Quota'), '50')
+  await user.type(screen.getByLabelText('Probability (%)'), '20')
+  await user.click(screen.getByRole('button', { name: 'Add adjustment' }))
+  await user.type(screen.getByLabelText('User ID'), '42')
+  await user.type(screen.getByLabelText('Change (percentage points)'), '80.01')
+  await user.selectOptions(screen.getByLabelText('Type'), 'gift')
+  expect(screen.queryByLabelText('User ID')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Add adjustment' })
+  ).not.toBeInTheDocument()
+  await user.selectOptions(screen.getByLabelText('Type'), 'draw')
+  const delta = screen.getByLabelText('Change (percentage points)')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(delta).toHaveAttribute('aria-invalid', 'true'))
+  expect(post).not.toHaveBeenCalled()
+  await user.clear(delta)
+  await user.type(delta, '80')
+  expect(screen.getByText('Win rate: 100%')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/rewards/admin',
+      expect.objectContaining({
+        draw_adjustments: [{ user_id: 42, delta_bps: 8000 }],
+      })
+    )
+  )
+})

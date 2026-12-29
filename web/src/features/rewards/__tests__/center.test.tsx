@@ -26,7 +26,7 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { RewardsCenter } from '..'
-import { getRewards } from '../api'
+import { getRewards, getWalletRebates } from '../api'
 
 const draw = {
   id: 1,
@@ -69,6 +69,9 @@ it('shows personal remaining attempts and prizes without public odds or social d
   expect(card.getByRole('button', { name: 'Free draw' })).toBeEnabled()
   expect(card.getByText('Draws left: 2 / 2')).toBeVisible()
   expect(card.getByText('Gold')).toBeVisible()
+  expect(
+    card.getByText(/Prize eligibility and chances may vary by account/)
+  ).toBeVisible()
   expect(card.queryByText('Recent draws')).not.toBeInTheDocument()
   expect(screen.queryByRole('tab', { name: 'Manage' })).not.toBeInTheDocument()
 })
@@ -150,6 +153,44 @@ it('requires explicit consent to the exact wallet debit before a paid random dra
     '/api/rewards/1/draw',
     expect.objectContaining({ expected_cost: 2500 })
   )
+})
+
+it('does not show personal odds or require a second click for a free draw', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: { reward: 0 } } })
+  const { user } = await openCenter([
+    { ...draw, draw_adjustments: [{ user_id: 2, delta_bps: -125 }] },
+  ])
+  const card = within(await screen.findByRole('article'))
+  expect(
+    card.queryByText(/higher|lower|not eligible|%/)
+  ).not.toBeInTheDocument()
+  await user.click(card.getByRole('button', { name: 'Free draw' }))
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(await screen.findByRole('status')).toHaveTextContent('No prize')
+  expect(post.mock.calls[0][1]).not.toHaveProperty('adjustment_ack')
+})
+
+it('closes a pending confirmation when the admin changes the draw terms', async () => {
+  const post = vi.spyOn(api, 'post')
+  const { user, client, get } = await openCenter([{ ...draw, cost: 10 }])
+  await user.click(await screen.findByRole('button', { name: 'Paid draw' }))
+  expect(await screen.findByRole('alertdialog')).toBeVisible()
+  get.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        campaigns: [{ ...draw, cost: 10, version: 5, title: 'Updated rules' }],
+      },
+    },
+  })
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['rewards'] })
+  })
+  await screen.findByText('Updated rules')
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
 })
 
 const spendDraw = {
@@ -591,8 +632,27 @@ it('keeps unsaved admin edits when a background refresh fails', async () => {
   expect(title).toHaveValue('Winter')
 })
 
+it('discards a wallet estimate if the signed-in account changes mid-request', async () => {
+  const auth = useAuthStore.getState().auth
+  auth.setUser({ id: 1, role: 1, username: 'first' })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { campaigns: [{ kind: 'rebate', estimated_rebate: 50 }] },
+    },
+  })
+  const response = getWalletRebates(1)
+  auth.setUser({ id: 2, role: 1, username: 'second' })
+  expect(await response).toEqual([])
+})
+
 it('normalizes omitted self lists and drops admin history before caching', async () => {
-  const config = { ...draw, allow_users: [1], deny_users: [7] }
+  const config = {
+    ...draw,
+    allow_users: [1],
+    deny_users: [7],
+    draw_adjustments: [{ user_id: 2, delta_bps: -25 }],
+  }
   vi.spyOn(api, 'get')
     .mockResolvedValueOnce({ data: { success: true, data: {} } })
     .mockResolvedValueOnce({
@@ -606,6 +666,7 @@ it('normalizes omitted self lists and drops admin history before caching', async
   expect(own.history).toEqual([entry])
   expect(own.campaigns[0]).not.toHaveProperty('allow_users')
   expect(own.campaigns[0]).not.toHaveProperty('deny_users')
+  expect(own.campaigns[0]).not.toHaveProperty('draw_adjustments')
   expect(own.campaigns[0].prizes).toEqual([{ name: 'Gold', quota: 100 }])
   expect(await getRewards('admin')).toEqual({
     campaigns: [config],

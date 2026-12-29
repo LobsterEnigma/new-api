@@ -26,6 +26,8 @@ export type Campaign = {
   end_at: number
   allow_users?: number[]
   deny_users?: number[]
+  draw_adjustments?: { user_id: number; delta_bps: number }[]
+  estimated_rebate?: number
   cost: number
   draw_limit: number
   draw_threshold?: number

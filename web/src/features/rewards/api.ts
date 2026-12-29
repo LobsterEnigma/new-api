@@ -18,10 +18,21 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { Rewards, Campaign, Entry } from './types'
 
 type Response<T> = { success: boolean; data: T }
+export async function getWalletRebates(userId: number): Promise<Campaign[]> {
+  if (!userId || useAuthStore.getState().auth.user?.id !== userId) return []
+  const res = await api.get<Response<Pick<Rewards, 'campaigns'>>>(
+    '/api/rewards/rebates',
+    { disableDuplicate: true }
+  )
+  if (useAuthStore.getState().auth.user?.id !== userId) return []
+  return requireServerSuccess(res.data).data.campaigns ?? []
+}
+
 export async function getRewards(scope: 'self' | 'admin'): Promise<Rewards> {
   const res = await api.get<Response<Partial<Rewards>>>(`/api/rewards/${scope}`)
   const data = requireServerSuccess(res.data).data
@@ -30,7 +41,13 @@ export async function getRewards(scope: 'self' | 'admin'): Promise<Rewards> {
   if (scope === 'admin') return { campaigns, history: [] }
   return {
     campaigns: campaigns.map(
-      ({ allow_users: _allow, deny_users: _deny, prizes, ...campaign }) => ({
+      ({
+        allow_users: _allow,
+        deny_users: _deny,
+        draw_adjustments: _adjustments,
+        prizes,
+        ...campaign
+      }) => ({
         ...campaign,
         prizes: (prizes ?? []).map(({ name, quota }) => ({ name, quota })),
       })

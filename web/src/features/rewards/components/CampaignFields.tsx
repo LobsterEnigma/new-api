@@ -26,6 +26,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { FieldSet, FieldLegend } from '@/components/ui/field'
 import {
   FormItem,
   FormControl,
@@ -37,7 +38,14 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 import { useRewardFormat } from '../hooks/use-reward-format'
-import { type CampaignForm, emptyPrize, basisPoints } from '../lib/campaign'
+import {
+  type CampaignForm,
+  adjustedWinRate,
+  basisPoints,
+  emptyPrize,
+  isValidPercent,
+  maxDrawAdjustments,
+} from '../lib/campaign'
 import { SpendGroupsField } from './SpendGroupsField'
 
 type FieldProps = {
@@ -174,9 +182,86 @@ export function DrawFields(props: { disabled: boolean }) {
             : t('No prize: {{percent}}', { percent: percent(10000 - total) })}
         </span>
       </div>
+      <DrawAdjustments
+        total={
+          total <= 10000 && rows.every((row) => isValidPercent(row.percent))
+            ? total
+            : null
+        }
+      />
     </>
   )
 }
+
+function DrawAdjustments(props: { total: number | null }) {
+  const { t } = useTranslation()
+  const { control } = useFormContext<CampaignForm>()
+  const adjustments = useFieldArray({ control, name: 'adjustments' })
+  return (
+    <FieldSet className='min-w-0 gap-3'>
+      <FieldLegend variant='label'>{t('Win rate by user')}</FieldLegend>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Changes apply to the total win rate. Relative prize weights stay the same.'
+        )}
+      </p>
+      {adjustments.fields.map((row, index) => (
+        <FieldSet
+          key={row.id}
+          className='grid min-w-0 gap-3 rounded-lg border p-3 sm:grid-cols-2'
+        >
+          <CampaignField
+            name={`adjustments.${index}.userId`}
+            label={t('User ID')}
+            type='number'
+          />
+          <CampaignField
+            name={`adjustments.${index}.delta`}
+            label={t('Change (percentage points)')}
+          />
+          <div className='col-span-full flex flex-wrap items-center gap-2'>
+            {props.total !== null && (
+              <WinRatePreview total={props.total} index={index} />
+            )}
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              className='ms-auto'
+              onClick={() => adjustments.remove(index)}
+            >
+              {t('Remove')}
+            </Button>
+          </div>
+        </FieldSet>
+      ))}
+      <Button
+        type='button'
+        variant='outline'
+        className='self-start'
+        disabled={adjustments.fields.length >= maxDrawAdjustments}
+        onClick={() => adjustments.append({ userId: '', delta: '' })}
+      >
+        {t('Add adjustment')}
+      </Button>
+    </FieldSet>
+  )
+}
+
+function WinRatePreview(props: { total: number; index: number }) {
+  const { t } = useTranslation()
+  const { percent } = useRewardFormat()
+  const { control } = useFormContext<CampaignForm>()
+  const delta = useWatch({ control, name: `adjustments.${props.index}.delta` })
+  const rate = adjustedWinRate(props.total, delta)
+  if (rate === null) return null
+  return (
+    <output className='text-sm tabular-nums'>
+      {t('Win rate: {{percent}}', { percent: percent(rate) })}
+    </output>
+  )
+}
+
 export function RebateFields(props: { disabled: boolean }) {
   const { t } = useTranslation()
   const { control } = useFormContext<CampaignForm>()

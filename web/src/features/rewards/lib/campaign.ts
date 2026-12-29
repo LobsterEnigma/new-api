@@ -24,14 +24,20 @@ import { parseTimestampFromInput } from '@/lib/format'
 
 import type { Campaign } from '../types'
 
+export const maxDrawAdjustments = 100
 const maxQuota = 2147483647
 function integer(value: string, min = 1, max = maxQuota): boolean {
   return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max
 }
-function percent(value: string): boolean {
+export function isValidPercent(value: string): boolean {
   return (
     /^\d+(\.\d{1,2})?$/.test(value) && Number(value) > 0 && Number(value) <= 100
   )
+}
+export function adjustedWinRate(total: number, delta: string): number | null {
+  if (!isValidPercent(delta.replace(/^[+-]/, ''))) return null
+  const rate = total + basisPoints(delta)
+  return rate >= 0 && rate <= 10000 ? rate : null
 }
 export const campaignSchema = z
   .object({
@@ -47,6 +53,7 @@ export const campaignSchema = z
     drawThreshold: z.string(),
     freeThreshold: z.string(),
     freeLimit: z.string(),
+    adjustments: z.array(z.object({ userId: z.string(), delta: z.string() })),
     prizes: z.array(
       z.object({
         name: z.string().trim(),
@@ -149,8 +156,11 @@ export const campaignSchema = z
           error(['prizes', i, 'name'], t('Enter 1–40 characters'))
         }
         if (!integer(p.quota)) error(['prizes', i, 'quota'], amountError)
-        if (!percent(p.percent)) error(['prizes', i, 'percent'], percentError)
-        else total += basisPoints(p.percent)
+        if (!isValidPercent(p.percent)) {
+          error(['prizes', i, 'percent'], percentError)
+        } else {
+          total += basisPoints(p.percent)
+        }
       })
       if (total > 10000) {
         error(
@@ -158,6 +168,40 @@ export const campaignSchema = z
           t('Total probability cannot exceed 100%')
         )
       }
+      const users = new Set<number>()
+      data.adjustments.forEach((row, i) => {
+        const id = Number(row.userId)
+        const path = ['adjustments', i, 'userId']
+        if (i >= maxDrawAdjustments) {
+          error(path, t('Add up to 100 adjustments'))
+        } else if (!integer(row.userId, 1, Number.MAX_SAFE_INTEGER)) {
+          error(path, t('Invalid user ID'))
+        } else if (users.has(id)) {
+          error(path, t('Duplicate user ID'))
+        }
+        users.add(id)
+        const rate = adjustedWinRate(total, row.delta)
+        if (
+          rate === 0 &&
+          (Number(data.cost) > 0 ||
+            Number(data.drawThreshold) > 0 ||
+            Number(data.freeThreshold) > 0)
+        ) {
+          error(
+            ['adjustments', i, 'delta'],
+            t(
+              'A 0% win rate is only allowed for free draws with no spend requirement.'
+            )
+          )
+        } else if (rate === null) {
+          error(
+            ['adjustments', i, 'delta'],
+            t(
+              'Enter a nonzero change with up to two decimals. Keep the win rate between 0% and 100%.'
+            )
+          )
+        }
+      })
       return
     }
     if (data.kind === 'rebate') {
@@ -166,7 +210,7 @@ export const campaignSchema = z
       }
       if (!integer(data.threshold)) error(['threshold'], amountError)
       if (data.mode === 'rate') {
-        if (!percent(data.rate)) error(['rate'], percentError)
+        if (!isValidPercent(data.rate)) error(['rate'], percentError)
         return
       }
     }
@@ -190,6 +234,11 @@ export function campaignDefaults(c?: Campaign): CampaignForm {
     drawThreshold: String(c?.draw_threshold || ''),
     freeThreshold: String(c?.free_threshold || ''),
     freeLimit: String(c?.free_limit || ''),
+    adjustments:
+      c?.draw_adjustments?.map((row) => ({
+        userId: String(row.user_id),
+        delta: String(row.delta_bps / 100),
+      })) ?? [],
     prizes: c?.prizes?.map((p) => ({
       name: p.name,
       quota: String(p.quota),
@@ -234,6 +283,13 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
     deny_users: ids(data.deny),
     cost: draw ? Number(data.cost) : 0,
     draw_limit: draw ? Number(data.limit) : Number(data.kind === 'gift'),
+    ...(draw &&
+      data.adjustments.length > 0 && {
+        draw_adjustments: data.adjustments.map((row) => ({
+          user_id: Number(row.userId),
+          delta_bps: basisPoints(row.delta),
+        })),
+      }),
     prizes: draw
       ? data.prizes.map((p) => ({
           name: p.name,

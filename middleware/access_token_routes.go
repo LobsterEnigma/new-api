@@ -125,6 +125,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// Reward management and spending require an interactive session.
 	"GET /api/rewards/self":      accessTokenSessionRule,
+	"GET /api/rewards/rebates":   accessTokenSessionRule,
 	"POST /api/rewards/:id/draw": accessTokenSessionRule,
 	"GET /api/rewards/admin":     accessTokenSessionRule,
 	"POST /api/rewards/admin":    accessTokenSessionRule,

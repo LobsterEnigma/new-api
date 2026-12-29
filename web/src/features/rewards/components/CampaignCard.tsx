@@ -89,7 +89,9 @@ export function CampaignCard(props: Props) {
         {c.kind === 'draw' && (
           <>
             <p className='text-muted-foreground text-xs leading-relaxed'>
-              {t('Random draw. You may win nothing. Odds are not published.')}
+              {t(
+                'Prize eligibility and chances may vary by account. A prize is not guaranteed.'
+              )}
             </p>
             <SpendProgress campaign={c} />
             <ul className='bg-muted/50 space-y-1.5 rounded-lg p-3'>

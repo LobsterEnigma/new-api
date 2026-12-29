@@ -10,6 +10,99 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRewardAdjustmentPrivate(t *testing.T) {
+	setupRewards(t)
+	now := common.GetTimestamp()
+	body := fmt.Sprintf(`{"kind":"draw","title":"Weekly","enabled":true,"start_at":%d,"end_at":%d,"draw_limit":3,"prizes":[{"name":"Gold","quota":20,"bps":2000}],"draw_adjustments":[{"user_id":1,"delta_bps":-500},{"user_id":2,"delta_bps":200}]}`, now-600, now+300)
+	require.Equal(t, true, callSubscriptionHandler(t, CreateReward, 3, 0, body)["success"])
+	for _, uid := range []int{1, 2, 3} {
+		res := callSubscriptionHandler(t, MyRewards, uid, 0, ``)
+		require.Equal(t, true, res["success"], res)
+		data := res["data"].(map[string]any)
+		rows := data["campaigns"].([]any)
+		require.Len(t, rows, 1)
+		row := rows[0].(map[string]any)
+		assert.NotContains(t, row, "draw_adjustment")
+		assert.NotContains(t, row, "draw_adjustments")
+		assert.NotContains(t, row["prizes"].([]any)[0].(map[string]any), "bps")
+	}
+}
+
+func TestRewardWalletRebates(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	now := common.GetTimestamp()
+	for _, tc := range []struct {
+		name       string
+		start, end int64
+		enabled    bool
+	}{
+		{"active", now - 100, now + 100, true}, {"future", now + 100, now + 200, true},
+		{"ended", now - 100, now, true}, {"disabled", now - 100, now + 100, false},
+	} {
+		c := model.RewardCampaign{Enabled: tc.enabled, Kind: model.RewardRebate, StartAt: tc.start, EndAt: tc.end,
+			RewardTerms: model.RewardTerms{Title: tc.name, AllowUsers: []int{1, 2}, DenyUsers: []int{2}, Threshold: 20, RateBPS: 1500, RewardSpendRules: model.RewardSpendRules{RebateCap: 10, SpendGroups: []string{"vip"}}}}
+		require.NoError(t, model.SaveRewardCampaign(&c, 3))
+	}
+	require.Equal(t, true, callSubscriptionHandler(t, CreateReward, 3, 0, drawConfig())["success"])
+	check := func(uid, spend, want int) {
+		t.Helper()
+		res := callSubscriptionHandler(t, MyWalletRebates, uid, 0, ``)
+		require.Equal(t, true, res["success"], res)
+		data := res["data"].(map[string]any)
+		require.Len(t, data, 1)
+		rows := data["campaigns"].([]any)
+		if uid != 1 {
+			assert.Empty(t, rows)
+			return
+		}
+		require.Len(t, rows, 1)
+		row := rows[0].(map[string]any)
+		assert.Equal(t, "active", row["title"])
+		assert.NotContains(t, row, "allow_users")
+		assert.NotContains(t, row, "deny_users")
+		assert.EqualValues(t, spend, row["spend"])
+		assert.EqualValues(t, want, row["estimated_rebate"])
+	}
+	check(2, 0, 0)
+	check(3, 0, 0)
+	require.NoError(t, db.Create(&[]model.Log{{UserId: 1, Group: "pro", Type: model.LogTypeConsume, CreatedAt: now, Quota: 99}, {UserId: 2, Group: "vip", Type: model.LogTypeConsume, CreatedAt: now, Quota: 90}}).Error)
+	for _, step := range []struct{ kind, amount, net, estimate int }{
+		{model.LogTypeConsume, 20, 20, 3}, {model.LogTypeRefund, 1, 19, 0},
+		{model.LogTypeConsume, 12, 31, 4}, {model.LogTypeConsume, 69, 100, 10},
+	} {
+		require.NoError(t, db.Create(&model.Log{UserId: 1, Group: "vip", Type: step.kind, CreatedAt: now, Quota: step.amount}).Error)
+		check(1, step.net, step.estimate)
+	}
+	var n int64
+	require.NoError(t, db.Model(&model.RewardEntry{}).Count(&n).Error)
+	assert.Zero(t, n)
+}
+
+func TestRewardWalletFixedPreview(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	now := common.GetTimestamp()
+	for _, cap := range []int{0, 10} {
+		c := model.RewardCampaign{Enabled: true, Kind: model.RewardRebate, StartAt: now - 60, EndAt: now + 600,
+			RewardTerms: model.RewardTerms{Title: "Fixed", Threshold: 20, Fixed: 15, RewardSpendRules: model.RewardSpendRules{RebateCap: cap}}}
+		require.NoError(t, model.SaveRewardCampaign(&c, 3))
+	}
+	task := model.Task{UserId: 1, Quota: 20, Status: model.TaskStatusSuccess, FinishTime: now, RewardBillingPending: true}
+	require.NoError(t, db.Create(&task).Error)
+	views, err := model.WalletRebates(1)
+	require.NoError(t, err)
+	require.Len(t, views, 2)
+	assert.Zero(t, views[0].EstimatedRebate)
+	assert.Zero(t, views[1].EstimatedRebate)
+	require.NoError(t, task.FinalizeRewardBilling())
+	views, err = model.WalletRebates(1)
+	require.NoError(t, err)
+	require.Len(t, views, 2)
+	assert.Equal(t, 15, views[0].EstimatedRebate)
+	assert.Equal(t, 10, views[1].EstimatedRebate)
+}
+
 func TestRewardRebateCap(t *testing.T) {
 	db := setupRewards(t)
 	require.NoError(t, db.AutoMigrate(&model.Task{}))

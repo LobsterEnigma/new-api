@@ -76,7 +76,10 @@ func (r *RewardCampaign) spendWithPending(db *gorm.DB, ids []int) (map[int]int, 
 	return sums, pending, nil
 }
 
-func (r *RewardCampaign) creditRebate(uid, spend int) error {
+func (r *RewardCampaign) rebateAmount(spend int) (int, error) {
+	if spend < r.Threshold {
+		return 0, nil
+	}
 	amount := r.Fixed
 	if r.RateBPS > 0 {
 		// Round down to whole quota units without overflowing spend * bps.
@@ -84,18 +87,23 @@ func (r *RewardCampaign) creditRebate(uid, spend int) error {
 		var err error
 		amount, err = common.WalletQuotaFromDecimalStrict(n)
 		if err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if r.RebateCap > 0 {
 		amount = min(amount, r.RebateCap)
 	}
-	if amount <= 0 {
-		return nil
+	return amount, nil
+}
+
+func (r *RewardCampaign) creditRebate(uid, spend int) error {
+	amount, err := r.rebateAmount(spend)
+	if err != nil || amount <= 0 {
+		return err
 	}
 	credited := false
 	var generation *string
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		var current RewardCampaign
 		if err := lockForUpdate(tx).First(&current, r.ID).Error; err != nil {
 			return err
@@ -164,9 +172,6 @@ func (r *RewardCampaign) settle() error {
 			}
 			if pending[id] {
 				hasPending = true
-				continue
-			}
-			if totals[id] < r.Threshold {
 				continue
 			}
 			if err := r.creditRebate(id, totals[id]); err != nil && firstErr == nil {

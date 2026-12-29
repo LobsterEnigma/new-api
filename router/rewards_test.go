@@ -15,6 +15,7 @@ func TestRewardRoutesPrivate(t *testing.T) {
 	engine := gin.New()
 	SetApiRouter(engine)
 	for _, route := range []struct{ method, path string }{
+		{"GET", "/api/rewards/rebates"},
 		{"GET", "/api/rewards/self"}, {"POST", "/api/rewards/1/draw"},
 		{"GET", "/api/rewards/admin"}, {"POST", "/api/rewards/admin"}, {"PUT", "/api/rewards/admin/1"},
 	} {

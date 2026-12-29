@@ -6,6 +6,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -53,13 +55,180 @@ func TestRewardConfig(t *testing.T) {
 	assert.Equal(t, int64(2), n)
 }
 
+func TestRewardDrawAdjustmentConfig(t *testing.T) {
+	db := setupRewards(t)
+	var config map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(drawConfig(), &config))
+	config["prizes"] = []model.RewardPrize{{Name: "Gold", Quota: 50, BPS: 4000}, {Name: "Silver", Quota: 10, BPS: 1000}}
+	config["cost"], config["fixed"], config["threshold"] = 0, 5, 10
+	row := func(id, delta int) map[string]int { return map[string]int{"user_id": id, "delta_bps": delta} }
+	rows := make([]map[string]int, 101)
+	for i := range rows {
+		rows[i] = row(i+1, -1)
+	}
+	save := func(kind string, adjustments ...map[string]int) map[string]any {
+		config["kind"], config["draw_adjustments"] = kind, adjustments
+		body, err := common.Marshal(config)
+		require.NoError(t, err)
+		return callSubscriptionHandler(t, CreateReward, 3, 0, string(body))
+	}
+	for _, invalid := range [][]map[string]int{
+		{row(0, 1)}, {row(-1, 1)}, {row(common.MaxWalletQuota+1, 1)}, {row(1, 0)},
+		{row(1, 5001)}, {row(1, -5001)}, {row(1, 1), row(1, -1)}, rows,
+	} {
+		assert.Equal(t, "Invalid reward rules", save("draw", invalid...)["message_key"])
+	}
+	for _, kind := range []string{"gift", "rebate"} {
+		assert.Equal(t, "Invalid reward rules", save(kind, row(1, 1))["message_key"])
+	}
+	rows[0], rows[1] = row(1, -5000), row(2, 5000)
+	created := save("draw", rows[:100]...)
+	require.Equal(t, true, created["success"])
+	data := created["data"].(map[string]any)
+	require.Len(t, data["draw_adjustments"], 100)
+	admin := callSubscriptionHandler(t, AdminRewards, 3, 0, "")["data"].(map[string]any)
+	assert.Equal(t, []any{data}, admin["campaigns"])
+	var revisions []model.RewardRevision
+	require.NoError(t, db.Find(&revisions).Error)
+	require.Len(t, revisions, 1)
+	assert.Equal(t, 3, revisions[0].AdminID)
+	var snapshot map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(revisions[0].Snapshot, &snapshot))
+	assert.Equal(t, data, snapshot)
+}
+
+func TestRewardFreeDrawAdjustment(t *testing.T) {
+	db := setupRewards(t)
+	now := common.GetTimestamp()
+	r := model.RewardCampaign{Kind: model.RewardDraw, Enabled: true, StartAt: now - 60, EndAt: now + 3600,
+		RewardTerms: model.RewardTerms{Title: "Free", DrawLimit: 1,
+			Prizes:          []model.RewardPrize{{Name: "Gold", Quota: 50, BPS: 5000}},
+			DrawAdjustments: []model.DrawAdjustment{{UserID: 1, DeltaBPS: 5000}, {UserID: 2, DeltaBPS: -5000}}}}
+	for _, terms := range []struct{ cost, entry, waiver int }{{10, 0, 0}, {0, 10, 0}, {10, 0, 20}} {
+		r.Cost, r.DrawThreshold, r.FreeThreshold = terms.cost, terms.entry, terms.waiver
+		require.Error(t, model.SaveRewardCampaign(&r, 3), "zero odds may not require payment or qualifying spend")
+	}
+	r.Cost, r.DrawThreshold, r.FreeThreshold = 0, 0, 0
+	require.NoError(t, model.SaveRewardCampaign(&r, 3))
+	for uid, amount := range map[int]int{1: 50, 2: 0} {
+		key := common.GetUUID()
+		play := func(k string) map[string]any {
+			return callSubscriptionHandler(t, DrawReward, uid, r.ID, fmt.Sprintf(`{"version":1,"request_id":%q,"expected_cost":0}`, k))
+		}
+		res := play(key)
+		require.Equal(t, true, res["success"], res)
+		assert.EqualValues(t, amount, res["data"].(map[string]any)["reward"])
+		assert.Equal(t, res, play(key))
+		assert.Equal(t, "Participation limit reached", play(common.GetUUID())["message_key"])
+		var user model.User
+		require.NoError(t, db.First(&user, uid).Error)
+		assert.Equal(t, 100+amount, user.Quota)
+	}
+}
+
+func TestRewardPaidDrawRequiresExpectedCost(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		adjustments []model.DrawAdjustment
+	}{
+		{"no adjustments", nil},
+		{"another user adjusted", []model.DrawAdjustment{{UserID: 2, DeltaBPS: -5000}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupRewards(t)
+			now := common.GetTimestamp()
+			r := model.RewardCampaign{Kind: model.RewardDraw, Enabled: true, StartAt: now - 60, EndAt: now + 3600,
+				RewardTerms: model.RewardTerms{Title: "Daily", DrawLimit: 2, Cost: 10,
+					Prizes: []model.RewardPrize{{Name: "Gold", Quota: 50, BPS: 10000}}, DrawAdjustments: tc.adjustments}}
+			require.NoError(t, model.SaveRewardCampaign(&r, 3))
+			key := common.GetUUID()
+			missing := fmt.Sprintf(`{"version":1,"request_id":%q}`, key)
+			const message = "Reward rules changed. Refresh and try again."
+			assert.Equal(t, map[string]any{"success": false, "message": message, "message_key": message},
+				callSubscriptionHandler(t, DrawReward, 1, r.ID, missing))
+			var user model.User
+			var attempts int64
+			require.NoError(t, db.First(&user, 1).Error)
+			assert.Equal(t, 100, user.Quota)
+			require.NoError(t, db.Model(&model.RewardEntry{}).Count(&attempts).Error)
+			assert.Zero(t, attempts)
+
+			confirmed := fmt.Sprintf(`{"version":1,"request_id":%q,"expected_cost":10}`, key)
+			first := callSubscriptionHandler(t, DrawReward, 1, r.ID, confirmed)
+			require.Equal(t, true, first["success"], first)
+			assert.Equal(t, first, callSubscriptionHandler(t, DrawReward, 1, r.ID, missing))
+			require.NoError(t, db.First(&user, 1).Error)
+			assert.Equal(t, 140, user.Quota)
+			require.NoError(t, db.Model(&model.RewardEntry{}).Count(&attempts).Error)
+			assert.EqualValues(t, 1, attempts)
+		})
+	}
+}
+
+func TestRewardDrawAdjustmentReplay(t *testing.T) {
+	db := setupRewards(t)
+	server := miniredis.RunT(t)
+	oldRDB := common.RDB
+	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	common.RedisEnabled = true
+	t.Cleanup(func() { _ = common.RDB.Close(); common.RDB = oldRDB })
+	now := common.GetTimestamp()
+	r := model.RewardCampaign{Kind: model.RewardDraw, Enabled: true, StartAt: now - 60, EndAt: now + 3600,
+		RewardTerms: model.RewardTerms{Title: "Daily", DrawLimit: 2, Cost: 10,
+			Prizes:          []model.RewardPrize{{Name: "Gold", Quota: 50, BPS: 1}},
+			DrawAdjustments: []model.DrawAdjustment{{UserID: 1, DeltaBPS: 9999}}}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 3))
+	checkBalance := func(want int, attempts int64) {
+		var user model.User
+		require.NoError(t, db.First(&user, 1).Error)
+		assert.Equal(t, want, user.Quota)
+		cached, err := model.GetUserCache(1)
+		require.NoError(t, err)
+		assert.Equal(t, want, cached.Quota)
+		var count int64
+		require.NoError(t, db.Model(&model.RewardEntry{}).Where("user_id = ?", 1).Count(&count).Error)
+		assert.Equal(t, attempts, count)
+	}
+	// Fail once after the debit and the cache reservation, before commit.
+	failDebit := true
+	require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:reward_debit", func(tx *gorm.DB) {
+		if failDebit && tx.Statement.Schema.Name == "User" {
+			failDebit = false
+			tx.AddError(gorm.ErrInvalidTransaction)
+		}
+	}))
+	key := common.GetUUID()
+	play := func(key string) map[string]any {
+		body := fmt.Sprintf(`{"version":1,"request_id":%q,"expected_cost":10}`, key)
+		return callSubscriptionHandler(t, DrawReward, 1, r.ID, body)
+	}
+	_, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID(), nil)
+	require.Error(t, err)
+	require.True(t, failDebit)
+	require.Equal(t, false, play(key)["success"])
+	require.False(t, failDebit)
+	checkBalance(100, 0)
+	first := play(key)
+	require.Equal(t, true, first["success"], first)
+	assert.EqualValues(t, 50, first["data"].(map[string]any)["reward"])
+	r.DrawAdjustments[0].DeltaBPS = 100
+	require.NoError(t, model.SaveRewardCampaign(&r, 3))
+	_, history, err := model.PersonalRewards(1)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	assert.Equal(t, 1, history[0].Version)
+	assert.Equal(t, first, play(key))
+	assert.Equal(t, "Reward rules changed. Refresh and try again.", play(common.GetUUID())["message_key"])
+	checkBalance(140, 1)
+}
+
 func TestRewardDraw(t *testing.T) {
 	db := setupRewards(t)
 	setup := callSubscriptionHandler(t, CreateReward, 1, 0, drawConfig())
 	require.Equal(t, true, setup["success"], setup)
 	id := int(setup["data"].(map[string]any)["id"].(float64))
 	play := func(uid, version, index int) map[string]any {
-		return callSubscriptionHandler(t, DrawReward, uid, id, fmt.Sprintf(`{"version":%d,"request_id":"3a73ca76-6ad0-4af8-b97c-%012d"}`, version, index))
+		return callSubscriptionHandler(t, DrawReward, uid, id, fmt.Sprintf(`{"version":%d,"request_id":"3a73ca76-6ad0-4af8-b97c-%012d","expected_cost":10}`, version, index))
 	}
 	for _, uid := range []int{2, 3} {
 		assert.Equal(t, false, play(uid, 1, 1)["success"])
@@ -109,14 +278,14 @@ func TestRewardDrawBatchWithoutRedis(t *testing.T) {
 		RewardTerms: model.RewardTerms{Title: "Daily", Cost: 10, DrawLimit: 2, Prizes: []model.RewardPrize{{Name: "Gold", Quota: 50, BPS: 10000}}}}
 	require.NoError(t, model.SaveRewardCampaign(&r, 1))
 	key := common.GetUUID()
-	first, err := model.DrawReward(1, r.ID, r.Version, key, nil)
+	first, err := model.DrawReward(1, r.ID, r.Version, key, &r.Cost)
 	require.NoError(t, err)
 
 	common.BatchUpdateEnabled = true
 	replay, err := model.DrawReward(1, r.ID, r.Version, key, nil)
 	require.NoError(t, err)
 	assert.Equal(t, first, replay)
-	rejected, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID(), nil)
+	rejected, err := model.DrawReward(1, r.ID, r.Version, common.GetUUID(), &r.Cost)
 	assert.Equal(t, common.NewMessage("Reward unavailable"), err)
 	assert.Zero(t, rejected)
 	var entries []model.RewardEntry
@@ -142,7 +311,8 @@ func TestRewardDrawPrivacy(t *testing.T) {
 	setupRewards(t)
 	now := common.GetTimestamp()
 	r := model.RewardCampaign{Kind: model.RewardDraw, StartAt: now - 60, EndAt: now + 3600, Enabled: true,
-		RewardTerms: model.RewardTerms{Title: "Shared draw", DrawLimit: 2, Prizes: []model.RewardPrize{{Name: "Gold", Quota: 5, BPS: 10000}}}}
+		RewardTerms: model.RewardTerms{Title: "Shared draw", DrawLimit: 2, Prizes: []model.RewardPrize{{Name: "Gold", Quota: 5, BPS: 5000}},
+			DrawAdjustments: []model.DrawAdjustment{{UserID: 1, DeltaBPS: 5000}}}}
 	require.NoError(t, model.SaveRewardCampaign(&r, 3))
 	view := func(uid int) map[string]any {
 		resp := callSubscriptionHandler(t, MyRewards, uid, 0, "")
@@ -165,7 +335,7 @@ func TestRewardDrawPrivacy(t *testing.T) {
 		history := view(uid)["history"].([]any)
 		require.Equal(t, history[0], entry)
 		assert.Equal(t, float64(len(history)), entry["id"], "ids must be local to each user and campaign")
-		for _, key := range []string{"user_id", "username", "alias", "participants", "total", "request_id", "bps"} {
+		for _, key := range []string{"user_id", "username", "alias", "participants", "total", "request_id", "bps", "draw_adjustments", "delta_bps", "adjustment_ack"} {
 			assert.NotContains(t, entry, key)
 		}
 	}
@@ -260,8 +430,8 @@ func TestRewardWalletAndGift(t *testing.T) {
 	db := setupRewards(t)
 	r := model.RewardCampaign{Kind: "draw", StartAt: common.GetTimestamp() - 5, EndAt: common.GetTimestamp() + 3600, Enabled: true, RewardTerms: model.RewardTerms{Title: "Fee", DrawLimit: 1, Prizes: []model.RewardPrize{{Name: "A", Quota: 1, BPS: 5000}, {Name: "B", Quota: 50, BPS: 5000}}, Cost: 101}}
 	require.NoError(t, model.SaveRewardCampaign(&r, 1))
-	_, err := model.DrawReward(1, r.ID, 1, common.GetUUID(), nil)
-	require.Error(t, err)
+	_, err := model.DrawReward(1, r.ID, 1, common.GetUUID(), &r.Cost)
+	require.Equal(t, common.NewMessage("Insufficient balance"), err)
 	r.Cost = 0
 	require.NoError(t, model.SaveRewardCampaign(&r, 1))
 	_, err = model.DrawReward(1, r.ID, 1, common.GetUUID(), nil)

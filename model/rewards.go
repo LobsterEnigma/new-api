@@ -32,6 +32,11 @@ type RewardSpendRules struct {
 	RebateCap     int      `json:"rebate_cap,omitempty"`
 }
 
+type DrawAdjustment struct {
+	UserID   int `json:"user_id"`
+	DeltaBPS int `json:"delta_bps"`
+}
+
 type RewardTerms struct {
 	Title      string        `json:"title"`
 	AllowUsers []int         `json:"allow_users"`
@@ -43,6 +48,7 @@ type RewardTerms struct {
 	Fixed      int           `json:"fixed"`
 	RateBPS    int           `json:"rate_bps"`
 	RewardSpendRules
+	DrawAdjustments []DrawAdjustment `json:"draw_adjustments,omitempty"`
 }
 
 type RewardCampaign struct {
@@ -142,7 +148,7 @@ func (r *RewardCampaign) normalize() error {
 			return invalid
 		}
 	}
-	if r.Kind != RewardDraw && (r.DrawThreshold != 0 || r.FreeThreshold != 0 || r.FreeLimit != 0) {
+	if r.Kind != RewardDraw && (r.DrawThreshold != 0 || r.FreeThreshold != 0 || r.FreeLimit != 0 || len(r.DrawAdjustments) != 0) {
 		return invalid
 	}
 	switch r.Kind {
@@ -164,6 +170,23 @@ func (r *RewardCampaign) normalize() error {
 				return invalid
 			}
 			total += p.BPS
+		}
+		if len(r.DrawAdjustments) > 100 {
+			return invalid
+		}
+		seen := make(map[int]bool, len(r.DrawAdjustments))
+		for _, a := range r.DrawAdjustments {
+			if a.UserID <= 0 || a.UserID > common.MaxWalletQuota || seen[a.UserID] {
+				return invalid
+			}
+			if a.DeltaBPS == 0 || a.DeltaBPS < -total || a.DeltaBPS > 10000-total {
+				return invalid
+			}
+			// A draw with no chance of winning must never require a fee or spending.
+			if a.DeltaBPS == -total && (r.Cost > 0 || r.tracksSpend()) {
+				return invalid
+			}
+			seen[a.UserID] = true
 		}
 		r.Fixed, r.Threshold, r.RateBPS = 0, 0, 0
 	case RewardGift:

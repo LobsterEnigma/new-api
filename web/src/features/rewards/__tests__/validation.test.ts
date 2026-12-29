@@ -159,6 +159,97 @@ it.each(['', '0'])(
   }
 )
 
+const draw = {
+  ...form,
+  prizes: [form.prizes[0], { ...form.prizes[1], percent: '20' }],
+}
+it.each([
+  { cost: '5' },
+  { cost: '0', drawThreshold: '10' },
+  { cost: '5', freeThreshold: '20' },
+])('rejects zero odds when payment or spend is required: %j', (rules) => {
+  expect(
+    campaignSchema.safeParse({
+      ...draw,
+      ...rules,
+      adjustments: [{ userId: '1', delta: '-20.01' }],
+    }).success
+  ).toBe(false)
+})
+it('round-trips signed odds adjustments at both limits without changing prize weights', () => {
+  const saved = toCampaign(
+    campaignSchema.parse({
+      ...draw,
+      cost: '0',
+      adjustments: [
+        { userId: '1', delta: '+79.99' },
+        { userId: '3', delta: '-20.01' },
+      ],
+    })
+  )
+  expect(saved).toMatchObject({
+    prizes: [{ bps: 1 }, { bps: 2000 }],
+    draw_adjustments: [
+      { user_id: 1, delta_bps: 7999 },
+      { user_id: 3, delta_bps: -2001 },
+    ],
+  })
+  expect(
+    toCampaign(campaignSchema.parse(campaignDefaults(saved)), saved)
+  ).toEqual(saved)
+})
+
+it.each(['', '0', '-1', '1.2', '1e2', '9007199254740993'])(
+  'rejects invalid adjustment user ID %j',
+  (userId) => {
+    const result = campaignSchema.safeParse({
+      ...draw,
+      adjustments: [{ userId, delta: '1' }],
+    })
+    expect(result.error?.issues[0].path).toEqual(['adjustments', 0, 'userId'])
+  }
+)
+it('rejects a second adjustment for the same numeric user ID', () => {
+  const result = campaignSchema.safeParse({
+    ...draw,
+    adjustments: [
+      { userId: '1', delta: '1' },
+      { userId: '01', delta: '-1' },
+    ],
+  })
+  expect(result.error?.issues[0].path).toEqual(['adjustments', 1, 'userId'])
+})
+it('allows up to 100 unique adjustments and rejects the next one', () => {
+  const adjustments = Array.from({ length: 100 }, (_, i) => ({
+    userId: String(i + 1),
+    delta: '0.01',
+  }))
+  expect(campaignSchema.safeParse({ ...draw, adjustments }).success).toBe(true)
+  adjustments.push({ userId: '101', delta: '0.01' })
+  expect(campaignSchema.safeParse({ ...draw, adjustments }).success).toBe(false)
+})
+it.each(['', '0', '-0.00', '0.001', '1e1', '-20.02', '+80'])(
+  'rejects a malformed, zero or out-of-range adjustment %j',
+  (delta) => {
+    const result = campaignSchema.safeParse({
+      ...draw,
+      adjustments: [{ userId: '1', delta }],
+    })
+    expect(result.error?.issues[0].path).toEqual(['adjustments', 0, 'delta'])
+  }
+)
+it.each(['gift', 'rebate'])(
+  'ignores invalid draw adjustments after switching to %s',
+  (kind) => {
+    const data = campaignSchema.parse({
+      ...rebate,
+      kind,
+      adjustments: [{ userId: '', delta: '' }],
+    })
+    expect(toCampaign(data)).not.toHaveProperty('draw_adjustments')
+  }
+)
+
 const gated = {
   ...form,
   cost: '5',
