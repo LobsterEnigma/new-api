@@ -46,8 +46,8 @@ import {
   emptyPrize,
   isValidPercent,
   maxDrawAdjustments,
-  type RebateField,
-  rebateUnits,
+  type WalletAmountFieldName,
+  walletAmountUnits,
 } from '../lib/campaign'
 import { SpendGroupsField } from './SpendGroupsField'
 
@@ -89,10 +89,12 @@ export function DrawFields(props: { disabled: boolean }) {
   const { control } = useFormContext<CampaignForm>()
   const { percent } = useRewardFormat()
   const prizes = useFieldArray({ control, name: 'prizes' })
-  const [entry, free] = useWatch({
+  const [entryText, freeText] = useWatch({
     control,
     name: ['drawThreshold', 'freeThreshold'],
   })
+  const entry = walletAmountUnits('drawThreshold', entryText)
+  const free = walletAmountUnits('freeThreshold', freeText)
   const rows = useWatch({ control, name: 'prizes' })
   const total = rows.reduce((sum, p) => sum + (basisPoints(p.percent) || 0), 0)
   return (
@@ -110,30 +112,28 @@ export function DrawFields(props: { disabled: boolean }) {
         />
       </div>
       <div className='grid gap-3 sm:grid-cols-2'>
-        <CampaignField
+        <WalletAmountField
           name='drawThreshold'
           label={t('Draw entry threshold')}
-          type='number'
         />
-        <CampaignField
+        <WalletAmountField
           name='freeThreshold'
           label={t('Free draw threshold')}
-          type='number'
         />
       </div>
       <p className='text-muted-foreground text-xs'>
         {t(
-          'Enter net spend in quota units. Leave a threshold blank or set it to 0 to disable it.'
+          'Only net spend during this campaign counts toward both thresholds. Leave blank or enter 0 to disable a threshold.'
         )}
       </p>
-      {Number(free) > 0 && (
+      {free > 0 && (
         <CampaignField
           name='freeLimit'
           label={t('Free draw limit (0 = all remaining draws)')}
           type='number'
         />
       )}
-      {(Number(entry) > 0 || Number(free) > 0) && (
+      {(entry > 0 || free > 0) && (
         <SpendGroupsField disabled={props.disabled} />
       )}
       {prizes.fields.map((row, index) => (
@@ -267,11 +267,11 @@ function WinRatePreview(props: { total: number; index: number }) {
   )
 }
 
-function RebateAmountField({
+function WalletAmountField({
   name,
   label,
 }: {
-  name: RebateField
+  name: WalletAmountFieldName
   label: string
 }) {
   const { t } = useTranslation()
@@ -279,7 +279,7 @@ function RebateAmountField({
   const { control } = useFormContext<CampaignForm>()
   const value = useWatch({ control, name })
   // A number input turns malformed text into '', which means no cap.
-  const units = rebateUnits(name, value)
+  const units = walletAmountUnits(name, value)
   return (
     <div className='min-w-0 space-y-1'>
       <CampaignField
@@ -303,8 +303,8 @@ export function RebateFields(props: { disabled: boolean }) {
   return (
     <>
       <div className='grid gap-3 sm:grid-cols-2'>
-        <RebateAmountField name='threshold' label={t('Net spend threshold')} />
-        <RebateAmountField
+        <WalletAmountField name='threshold' label={t('Net spend threshold')} />
+        <WalletAmountField
           name='rebateCap'
           label={t('Rebate cap per user (0 = unlimited)')}
         />
@@ -331,7 +331,7 @@ export function RebateFields(props: { disabled: boolean }) {
           )}
         />
         {mode === 'fixed' ? (
-          <RebateAmountField name='fixed' label={t('Fixed amount')} />
+          <WalletAmountField name='fixed' label={t('Fixed amount')} />
         ) : (
           <CampaignField
             name='rate'
@@ -343,7 +343,7 @@ export function RebateFields(props: { disabled: boolean }) {
       </div>
       <p className='text-muted-foreground text-xs'>
         {t(
-          'Requires consumption logging. Terms lock at the start. Rebates settle once at the end.'
+          'Requires consumption logging. Changes apply to the entire campaign. Rebates settle once after it ends.'
         )}
       </p>
     </>

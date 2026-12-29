@@ -22,7 +22,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyLabel } from '@/lib/currency'
 import { formatNumber, quotaUnitsToDollars } from '@/lib/format'
 
-import { rebateInput } from '../lib/campaign'
+import { walletAmountInput } from '../lib/campaign'
 
 export function useRewardFormat() {
   const { t, i18n } = useTranslation()
@@ -35,7 +35,7 @@ export function useRewardFormat() {
     wallet: (value: number) => {
       // Intl supports at most 100 fraction digits; extreme units need exact text.
       if (digits > 100 || !Number.isFinite(unit)) {
-        return `${getCurrencyLabel()} ${value === 0 ? '0' : rebateInput(value)}`
+        return `${getCurrencyLabel()} ${value === 0 ? '0' : walletAmountInput(value)}`
       }
       return formatQuotaWithCurrency(value, {
         locale,

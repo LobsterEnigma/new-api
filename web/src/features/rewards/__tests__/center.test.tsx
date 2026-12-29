@@ -73,7 +73,9 @@ async function openCenter(campaigns: unknown[], history: unknown[] = []) {
 it('shows personal remaining attempts and prizes without public odds or social data', async () => {
   const { get } = await openCenter([draw, { ...draw, id: 2, title: 'January' }])
   const card = within(await screen.findByRole('article', { name: 'December' }))
-  expect(get).toHaveBeenCalledWith('/api/rewards/self')
+  expect(get).toHaveBeenCalledWith('/api/rewards/self', {
+    disableDuplicate: true,
+  })
   expect(card.queryByText(/%/)).not.toBeInTheDocument()
   expect(card.getByRole('button', { name: 'Free draw' })).toBeEnabled()
   expect(card.getByText('Draws left: 2 / 2')).toBeVisible()
@@ -281,7 +283,8 @@ it('blocks entry before the pooled net spend threshold and shows both goals', as
   expect(
     card.getByRole('progressbar', { name: 'Free draw threshold' })
   ).toHaveAttribute('aria-valuenow', '25')
-  expect(card.getByText(/50 quota units \/ 100 quota units/)).toBeVisible()
+  expect(card.getByText('Campaign net spend: $0.0001 / $0.0002')).toBeVisible()
+  expect(card.getByText('Campaign net spend: $0.0001 / $0.0004')).toBeVisible()
   expect(card.getByText('Free draws available: 0')).toBeVisible()
   expect(card.getByRole('button', { name: 'Paid draw' })).toBeDisabled()
   expect(get).not.toHaveBeenCalledWith('/api/group')
@@ -464,7 +467,7 @@ it('shows a one-unit credit in history and the editor preview at a tiny custom r
     },
   })
   useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
-  const { user } = await openCenter(
+  const { user, get } = await openCenter(
     [{ ...draw, kind: 'rebate', threshold: 2, spend: 1, fixed: 1 }],
     [{ ...entry, kind: 'rebate', reward: 1, spend: 2 }]
   )
@@ -477,7 +480,9 @@ it('shows a one-unit credit in history and the editor preview at a tiny custom r
     .soft(await screen.findByText(/\+pts/))
     .toHaveTextContent('+pts 0.0000000002')
   await user.click(screen.getByRole('tab', { name: 'Manage' }))
-  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  const edit = await screen.findByRole('button', { name: 'Edit' })
+  get.mockResolvedValueOnce({ data: { success: true, data: [] } })
+  await user.click(edit)
   const dialog = screen.getByRole('dialog', { name: 'Edit campaign' })
   expect(dialog).toHaveTextContent('Effective amount: pts 0.0000000002')
 })
@@ -499,16 +504,122 @@ it('shows an empty campaign state and supports keyboard access to private histor
 it('requests admin data only after authorization and selection, without exposing any history', async () => {
   useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
   const { user, get } = await openCenter([draw], [entry])
-  expect(get).not.toHaveBeenCalledWith('/api/rewards/admin')
+  expect(get.mock.calls.map(([url]) => url)).not.toContain('/api/rewards/admin')
   await user.click(screen.getByRole('tab', { name: 'Manage' }))
   expect(
     await screen.findByRole('button', { name: 'Create campaign' })
   ).toBeVisible()
-  expect(get).toHaveBeenCalledWith('/api/rewards/admin')
+  expect(get).toHaveBeenCalledWith('/api/rewards/admin', {
+    disableDuplicate: true,
+  })
   expect(screen.queryByText('Winter')).not.toBeInTheDocument()
 })
 
-it('allows an admin to pause a running rebate without changing its locked terms', async () => {
+it('refreshes the admin list after deletion even while an older poll is pending', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
+  const { user, get, client } = await openCenter([draw])
+  await user.click(screen.getByRole('tab', { name: 'Manage' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete' }))
+  const prompt = within(await screen.findByRole('alertdialog'))
+  get.mockRestore()
+  const originalAdapter = api.defaults.adapter
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const pollStarted = vi.fn()
+  let deleted = false
+  api.defaults.adapter = async (config) => {
+    if (config.method === 'delete') deleted = true
+    const campaigns = deleted ? [] : [draw]
+    if (!deleted) {
+      pollStarted(config.url)
+      await pending
+    }
+    return {
+      config,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      data: { success: true, data: { campaigns } },
+    }
+  }
+  try {
+    const poll = client.refetchQueries({ queryKey: ['rewards', 1, 'admin'] })
+    await waitFor(() =>
+      expect(pollStarted).toHaveBeenCalledWith('/api/rewards/admin')
+    )
+    await user.click(prompt.getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('No campaigns available')).toBeVisible()
+    release()
+    await poll
+    expect(
+      screen.queryByRole('heading', { name: 'December' })
+    ).not.toBeInTheDocument()
+  } finally {
+    release()
+    api.defaults.adapter = originalAdapter
+  }
+})
+
+it.each(['draw', 'rebate', 'gift'])(
+  'confirms deleting a %s by version and refreshes the list',
+  async (kind) => {
+    useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
+    const remove = vi
+      .spyOn(api, 'delete')
+      .mockResolvedValue({ data: { success: true } })
+    const { user, get } = await openCenter([{ ...draw, kind }])
+    await user.click(screen.getByRole('tab', { name: 'Manage' }))
+    const trigger = await screen.findByRole('button', { name: 'Delete' })
+    await user.click(trigger)
+    const prompt = within(await screen.findByRole('alertdialog'))
+    expect(prompt.getByText(/December/)).toBeVisible()
+    if (kind === 'rebate') {
+      expect(prompt.getByText(/Unpaid rebates will be canceled/)).toBeVisible()
+    }
+    await user.click(prompt.getByRole('button', { name: 'Cancel' }))
+    expect(remove).not.toHaveBeenCalled()
+    await user.click(trigger)
+    get.mockResolvedValue({
+      data: { success: true, data: { campaigns: [], history: [] } },
+    })
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Delete',
+      })
+    )
+    await waitFor(() =>
+      expect(remove).toHaveBeenCalledWith('/api/rewards/admin/1', {
+        data: { version: 4 },
+      })
+    )
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('No campaigns available')).toBeVisible()
+  }
+)
+
+it('keeps the campaign when deletion is rejected', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
+  vi.spyOn(api, 'delete').mockResolvedValue({
+    data: {
+      success: false,
+      message: 'Reward rules changed. Refresh and try again.',
+    },
+  })
+  const { user } = await openCenter([draw])
+  await user.click(screen.getByRole('tab', { name: 'Manage' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete' }))
+  const prompt = within(await screen.findByRole('alertdialog'))
+  await user.click(prompt.getByRole('button', { name: 'Delete' }))
+  expect(await prompt.findByRole('alert')).toHaveTextContent(
+    /Reward rules changed/
+  )
+  await user.click(prompt.getByRole('button', { name: 'Cancel' }))
+  expect(await screen.findByRole('heading', { name: 'December' })).toBeVisible()
+})
+
+it('allows an admin to correct an active rebate and preserve its scope', async () => {
   useAuthStore.getState().auth.setUser({ id: 1, role: 10, username: 'admin' })
   const campaign = {
     ...draw,
@@ -526,27 +637,43 @@ it('allows an admin to pause a running rebate without changing its locked terms'
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true, data: campaign } })
-  const { user } = await openCenter([campaign])
+  const { user, get } = await openCenter([campaign])
   await user.click(screen.getByRole('tab', { name: 'Manage' }))
-  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  const edit = await screen.findByRole('button', { name: 'Edit' })
+  get.mockResolvedValueOnce({ data: { success: true, data: ['vip'] } })
+  await user.click(edit)
   const dialog = within(screen.getByRole('dialog', { name: 'Edit campaign' }))
-  expect(dialog.getByLabelText('Title')).toBeDisabled()
-  expect(dialog.getByLabelText(/Rebate cap/)).toBeDisabled()
+  expect(dialog.getByLabelText('Title')).toBeEnabled()
+  expect(dialog.getByLabelText(/Rebate cap/)).toBeEnabled()
   expect(dialog.getByLabelText(/Net spend threshold.*USD/)).toHaveDisplayValue(
     '0.0001'
   )
   expect(dialog.getByLabelText(/Fixed amount.*USD/)).toHaveDisplayValue(
     '0.00002'
   )
-  expect(dialog.getByLabelText('Spend groups')).toBeDisabled()
+  expect(dialog.getByLabelText('Spend groups')).toBeEnabled()
   expect(dialog.getByText('old')).toBeVisible()
-  await user.click(dialog.getByRole('switch', { name: 'Enabled' }))
+  const threshold = dialog.getByLabelText(/Net spend threshold/)
+  await user.clear(threshold)
+  await user.type(threshold, '20')
+  const award = dialog.getByLabelText(/Fixed amount/)
+  await user.clear(award)
+  await user.type(award, '2.5')
   await user.click(dialog.getByRole('button', { name: 'Save' }))
   await waitFor(() =>
-    expect(put).toHaveBeenCalledWith('/api/rewards/admin/1', {
-      ...campaign,
-      enabled: false,
-    })
+    expect(put).toHaveBeenCalledWith(
+      '/api/rewards/admin/1',
+      expect.objectContaining({
+        version: campaign.version,
+        enabled: true,
+        threshold: 10000000,
+        fixed: 1250000,
+        spend_groups: ['old'],
+        rebate_cap: 5,
+        start_at: campaign.start_at,
+        end_at: campaign.end_at,
+      })
+    )
   )
 })
 
@@ -657,11 +784,13 @@ it('retains a retired group when editing a draw after a failed group lookup', as
   expect(await dialog.findByRole('alert')).toHaveTextContent('Offline')
   expect(dialog.getByLabelText('Spend groups')).toBeDisabled()
   expect(dialog.getByText('retired')).toBeVisible()
-  expect(dialog.getByLabelText('Draw entry threshold')).toHaveDisplayValue('10')
-  const threshold = dialog.getByLabelText('Free draw threshold')
+  expect(dialog.getByLabelText(/Draw entry threshold.*USD/)).toHaveDisplayValue(
+    '0.00002'
+  )
+  const threshold = dialog.getByLabelText(/Free draw threshold.*USD/)
   await user.clear(threshold)
   expect(dialog.queryByLabelText(/Free draw limit/)).not.toBeInTheDocument()
-  await user.type(threshold, '35')
+  await user.type(threshold, '3.5')
   expect(dialog.getByLabelText(/Free draw limit/)).toHaveDisplayValue('1')
   get.mockResolvedValueOnce({ data: { success: true, data: ['pro'] } })
   await user.click(dialog.getByRole('button', { name: 'Retry' }))
@@ -675,7 +804,7 @@ it('retains a retired group when editing a draw after a failed group lookup', as
       '/api/rewards/admin/1',
       expect.objectContaining({
         draw_threshold: 10,
-        free_threshold: 35,
+        free_threshold: 1750000,
         free_limit: 1,
         spend_groups: ['retired'],
       })

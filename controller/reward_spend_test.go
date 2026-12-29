@@ -189,6 +189,7 @@ func TestRewardRebateWaitsForPendingSpend(t *testing.T) {
 	var balances []int
 	require.NoError(t, db.Model(&model.User{}).Order("id").Pluck("quota", &balances).Error)
 	assert.Equal(t, []int{100, 100, 125}, balances)
+	require.EqualError(t, model.DeleteRewardCampaign(rebate.ID, rebate.Version, 3), common.NewMessage("Rebates are being paid. Wait for settlement to finish before deleting this campaign.").Error())
 
 	require.NoError(t, tasks[1].ConfirmRewardSubmission())
 	require.NoError(t, model.SettleDueRewards())
@@ -203,6 +204,8 @@ func TestRewardRebateWaitsForPendingSpend(t *testing.T) {
 	}
 	require.NoError(t, db.First(&rebate, rebate.ID).Error)
 	assert.True(t, rebate.Settled)
+	require.NoError(t, model.DeleteRewardCampaign(rebate.ID, rebate.Version, 3))
+	require.NoError(t, model.SettleDueRewards())
 	var entries []model.RewardEntry
 	require.NoError(t, db.Where("campaign_id = ?", rebate.ID).Order("user_id").Find(&entries).Error)
 	require.Len(t, entries, 3)
@@ -253,6 +256,104 @@ func TestRewardScopedSpend(t *testing.T) {
 	assert.Equal(t, 1, entries[0].UserID)
 	assert.Equal(t, 11, entries[0].Reward)
 	assert.Equal(t, 100, entries[0].Spend)
+}
+
+func TestRewardDrawCampaignWindow(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	now := common.GetTimestamp()
+	start, end := now-300, now+600
+	var campaign model.RewardCampaign
+	require.NoError(t, common.UnmarshalJsonStr(drawConfig(), &campaign))
+	campaign.StartAt, campaign.EndAt = start, end
+	campaign.DrawThreshold, campaign.FreeThreshold = 100, 150
+	require.NoError(t, model.SaveRewardCampaign(&campaign, 3))
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("used_quota", 1000000).Error)
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 1, CreatedAt: start - 1, Type: model.LogTypeConsume, Quota: 500},
+		{UserId: 1, CreatedAt: start, Type: model.LogTypeConsume, Quota: 100},
+		{UserId: 1, CreatedAt: start + 1, Type: model.LogTypeRefund, Quota: 1},
+		{UserId: 1, CreatedAt: end, Type: model.LogTypeConsume, Quota: 500},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Task{
+		{UserId: 1, Status: model.TaskStatusSuccess, FinishTime: start - 1, Quota: 500},
+		{UserId: 1, Status: model.TaskStatusSuccess, FinishTime: end, Quota: 500},
+	}).Error)
+	check := func(spend, price int) {
+		t.Helper()
+		views, _, err := model.PersonalRewards(1)
+		require.NoError(t, err)
+		require.Len(t, views, 1)
+		require.Equal(t, spend, views[0].Spend)
+		require.Equal(t, price, views[0].EffectiveCost)
+	}
+	draw := func(price int) error {
+		_, err := model.DrawReward(1, campaign.ID, campaign.Version, common.GetUUID(), &price)
+		return err
+	}
+	check(99, 10)
+	// Future timestamps inside the campaign cannot unlock either tier yet.
+	require.NoError(t, db.Create(&model.Log{UserId: 1, CreatedAt: now + 120, Type: model.LogTypeConsume, Quota: 500}).Error)
+	require.NoError(t, db.Create(&model.Task{UserId: 1, Status: model.TaskStatusSuccess, FinishTime: now + 120, Quota: 500}).Error)
+	check(99, 10)
+	require.EqualError(t, draw(10), common.NewMessage("Draw spend threshold not reached").Error())
+	require.NoError(t, db.Create(&model.Log{UserId: 1, CreatedAt: now, Type: model.LogTypeConsume, Quota: 1}).Error)
+	check(100, 10)
+	require.Error(t, draw(0))
+	require.NoError(t, draw(10))
+	require.NoError(t, db.Create(&model.Task{UserId: 1, Status: model.TaskStatusSuccess, FinishTime: start, Quota: 50}).Error)
+	check(150, 0)
+	require.NoError(t, draw(0))
+}
+
+func TestRewardRunningRebateEdit(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	now := common.GetTimestamp()
+	r := model.RewardCampaign{Kind: model.RewardRebate, Enabled: true, StartAt: now - 300, EndAt: now + 600,
+		RewardTerms: model.RewardTerms{Title: "Week", Threshold: 200, Fixed: 5}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 3))
+	require.NoError(t, db.Create(&[]model.Log{
+		{UserId: 1, CreatedAt: now - 280, Type: model.LogTypeConsume, Quota: 40},
+		{UserId: 1, CreatedAt: now - 200, Type: model.LogTypeConsume, Quota: 100},
+	}).Error)
+	before, err := model.WalletRebates(1)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	require.Equal(t, 140, before[0].Spend)
+	require.Zero(t, before[0].EstimatedRebate)
+	r.StartAt, r.EndAt = now-250, now+900
+	r.Threshold, r.Fixed, r.RateBPS, r.RebateCap = 100, 0, 2000, 15
+	body, err := common.Marshal(r)
+	require.NoError(t, err)
+	update := func() map[string]any { return callSubscriptionHandler(t, UpdateReward, 3, r.ID, string(body)) }
+	result := update()
+	require.Equal(t, true, result["success"], result)
+	require.Equal(t, false, update()["success"], "stale revision")
+	after, err := model.WalletRebates(1)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	require.Equal(t, 100, after[0].Spend)
+	require.Equal(t, 15, after[0].EstimatedRebate)
+	var revisions []model.RewardRevision
+	require.NoError(t, db.Where("campaign_id = ?", r.ID).Order("version").Find(&revisions).Error)
+	require.Len(t, revisions, 2)
+	require.Equal(t, 2, revisions[1].Version)
+	// Advance the fixture beyond settlement grace; edits must not reopen it.
+	require.NoError(t, db.Model(&r).Update("end_at", now-120).Error)
+	require.NoError(t, db.First(&r, r.ID).Error)
+	changed := r
+	changed.EndAt = now + 3600
+	require.Error(t, model.SaveRewardCampaign(&changed, 3))
+	for range 2 {
+		require.NoError(t, model.SettleDueRewards())
+	}
+	var entries []model.RewardEntry
+	require.NoError(t, db.Where("campaign_id = ?", r.ID).Find(&entries).Error)
+	require.Len(t, entries, 1)
+	require.Equal(t, 15, entries[0].Reward)
+	require.Equal(t, 2, entries[0].Version)
+	require.Error(t, model.SaveRewardCampaign(&r, 3))
 }
 
 func TestRewardDrawSpend(t *testing.T) {
@@ -330,8 +431,7 @@ func TestRewardSpendValidation(t *testing.T) {
 	for _, bad := range []string{`"draw_threshold":1`, `"free_limit":1`, `"rebate_cap":-1`, `"rebate_cap":2147483648`, `"spend_groups":[" "]`, `"spend_groups":["pro","pro"]`, `"spend_groups":["missing"]`} {
 		assert.Equal(t, false, save(rebate, bad)["success"], bad)
 	}
-	// A pre-upgrade campaign must still toggle after it starts. Changing either
-	// its cap or its accounting scope is forbidden once spending has begun.
+	// Legacy campaigns keep their rules on pause and allow corrections until the end.
 	old := model.RewardCampaign{Kind: model.RewardRebate, StartAt: now - 10, EndAt: now + 3600, Enabled: true, Version: 1, Rules: `{"title":"Legacy","allow_users":[],"deny_users":[],"cost":0,"draw_limit":0,"prizes":[],"threshold":50,"fixed":5,"rate_bps":0}`}
 	require.NoError(t, db.Create(&old).Error)
 	var loaded model.RewardCampaign
@@ -340,10 +440,17 @@ func TestRewardSpendValidation(t *testing.T) {
 	require.NoError(t, model.SaveRewardCampaign(&loaded, 3))
 	assert.Equal(t, old.Rules, loaded.Rules)
 	loaded.RebateCap = 3
-	require.Error(t, model.SaveRewardCampaign(&loaded, 3))
-	loaded.RebateCap = 0
+	require.NoError(t, model.SaveRewardCampaign(&loaded, 3))
 	loaded.SpendGroups = []string{"vip"}
-	require.Error(t, model.SaveRewardCampaign(&loaded, 3))
+	loaded.Enabled = true
+	require.NoError(t, model.SaveRewardCampaign(&loaded, 3))
+	var updated model.RewardCampaign
+	require.NoError(t, db.First(&updated, old.ID).Error)
+	assert.True(t, updated.Enabled)
+	assert.Equal(t, 3, updated.RebateCap)
+	assert.Equal(t, []string{"vip"}, updated.SpendGroups)
+	updated.SpendGroups = []string{"missing"}
+	require.Error(t, model.SaveRewardCampaign(&updated, 3))
 	was := common.LogConsumeEnabled
 	defer func() { common.LogConsumeEnabled = was }()
 	common.LogConsumeEnabled = false
@@ -362,6 +469,7 @@ func TestRewardDrawGlobalSpendModes(t *testing.T) {
 		require.Equal(t, true, resp["success"], resp)
 		return int(resp["data"].(map[string]any)["id"].(float64))
 	}
+	require.NoError(t, db.Create(&model.Log{UserId: 1, CreatedAt: now - 3600, Type: model.LogTypeConsume, Quota: 300}).Error)
 	gated := campaign(`"cost":0,"draw_threshold":30`)
 	discount := campaign(`"free_threshold":30`)
 	paid := 10

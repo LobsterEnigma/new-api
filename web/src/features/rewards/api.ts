@@ -34,7 +34,11 @@ export async function getWalletRebates(userId: number): Promise<Campaign[]> {
 }
 
 export async function getRewards(scope: 'self' | 'admin'): Promise<Rewards> {
-  const res = await api.get<Response<Partial<Rewards>>>(`/api/rewards/${scope}`)
+  // A mutation can invalidate this list while a pre-mutation poll is in flight.
+  const res = await api.get<Response<Partial<Rewards>>>(
+    `/api/rewards/${scope}`,
+    { disableDuplicate: true }
+  )
   const data = requireServerSuccess(res.data).data
   const campaigns = data.campaigns ?? []
   // Keep private history out of the admin cache and targeting/odds out of self.
@@ -70,6 +74,13 @@ export async function claim(
     }
   )
   return requireServerSuccess(res.data).data
+}
+
+export async function deleteCampaign({ id, version }: Campaign): Promise<void> {
+  const res = await api.delete<Response<null>>(`/api/rewards/admin/${id}`, {
+    data: { version },
+  })
+  requireServerSuccess(res.data)
 }
 
 export async function saveCampaign(campaign: Campaign): Promise<Campaign> {

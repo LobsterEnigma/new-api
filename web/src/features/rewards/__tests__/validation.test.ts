@@ -70,6 +70,9 @@ it.each([
   { limit: '0' },
   { end: form.start },
   { allow: '1,-2' },
+  { allow: '0' },
+  { allow: '9007199254740992' },
+  { deny: '9007199254740993' },
   { deny: '2.1' },
   { title: 'a'.repeat(81) },
   { prizes: [] },
@@ -82,6 +85,7 @@ it.each([
   { percent: '0.001' },
   { percent: '0' },
   { quota: '0' },
+  { quota: '2147483648' },
   { name: 'a'.repeat(41) },
 ])('rejects invalid prize rules: %s', (invalid) => {
   expect(
@@ -130,6 +134,39 @@ const rebate = {
   fixed: '50',
   rate: '5',
 }
+it('keeps the second occurrence of both fall-back times when pausing with omitted zero seconds', () => {
+  const campaign = {
+    ...toCampaign(campaignSchema.parse(rebate)),
+    start_at: 1793513700,
+    end_at: 1793514600,
+  }
+  const defaults = campaignDefaults(campaign)
+  const data = campaignSchema.parse({
+    ...defaults,
+    enabled: false,
+    start: defaults.start.slice(0, -3),
+    end: defaults.end.slice(0, -3),
+  })
+  expect(toCampaign(data, campaign)).toEqual({ ...campaign, enabled: false })
+})
+
+it('validates and saves a changed end time against the original start instant', () => {
+  const campaign = {
+    ...toCampaign(campaignSchema.parse(rebate)),
+    start_at: 1793513700,
+    end_at: 1793514600,
+  }
+  const defaults = campaignDefaults(campaign)
+  expect(
+    campaignSchema.safeParse({ ...defaults, end: '2026-10-01T01:30' }).success
+  ).toBe(false)
+  const data = campaignSchema.parse({ ...defaults, end: '2026-11-02T01:30:05' })
+  expect(toCampaign(data, campaign)).toEqual({
+    ...campaign,
+    end_at: new Date(2026, 10, 2, 1, 30, 5).getTime() / 1000,
+  })
+})
+
 it.each(['fixed', 'rate'])(
   'round-trips a %s rebate with a cap and trimmed request groups',
   (mode) => {
@@ -380,7 +417,45 @@ const gated = {
   freeLimit: '2',
   spendGroups: ['a', 'b'],
 }
+it('uses wallet currency for both draw gates and rounds up without changing the price', () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: {
+      ...DEFAULT_CURRENCY_CONFIG,
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 7,
+    },
+  })
+  const saved = toCampaign(
+    campaignSchema.parse({
+      ...gated,
+      drawThreshold: '20',
+      freeThreshold: '30.5',
+    })
+  )
+  expect(saved).toMatchObject({
+    cost: 5,
+    draw_threshold: 1428572,
+    free_threshold: 2178572,
+    free_limit: 2,
+  })
+  const legacy = { ...saved, draw_threshold: 20, free_threshold: 30 }
+  expect(
+    toCampaign(campaignSchema.parse(campaignDefaults(legacy)), legacy)
+  ).toEqual(legacy)
+  expect(
+    toCampaign(
+      campaignSchema.parse({ ...form, cost: '0', drawThreshold: '20' })
+    )
+  ).toMatchObject({ cost: 0, draw_threshold: 1428572 })
+  expect(
+    campaignSchema.safeParse({ ...gated, freeThreshold: '1e' }).success
+  ).toBe(false)
+  expect(
+    campaignSchema.safeParse({ ...gated, freeThreshold: '0.00001' }).success
+  ).toBe(false)
+})
 it('round-trips both draw thresholds without adding attempts or leaking the rebate cap', () => {
+  tokens()
   const saved = toCampaign(campaignSchema.parse({ ...gated, rebateCap: '5' }))
   expect(saved).toMatchObject({
     cost: 5,
@@ -410,6 +485,7 @@ it.each([
 it.each(['', '0'])(
   'disables each optional draw rule independently with %j',
   (off) => {
+    tokens()
     const paid = toCampaign(
       campaignSchema.parse({ ...gated, freeThreshold: off })
     )

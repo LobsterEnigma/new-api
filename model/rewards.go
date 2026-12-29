@@ -15,6 +15,8 @@ const (
 	RewardDraw   = "draw"
 	RewardGift   = "gift"
 	RewardRebate = "rebate"
+	// Internal tombstone, never accepted by normalize as a campaign type.
+	rewardDeleted = "deleted"
 )
 
 type RewardPrize struct {
@@ -246,8 +248,10 @@ func SaveRewardCampaign(r *RewardCampaign, adminID int) error {
 			if old.Version != r.Version || old.Kind != r.Kind || old.Settled {
 				return common.NewMessage("Reward rules changed. Refresh and try again.")
 			}
-			if old.Kind == RewardRebate && common.GetTimestamp() >= old.StartAt && (old.StartAt != r.StartAt || old.EndAt != r.EndAt || old.Rules != r.Rules) {
-				return common.NewMessage("Rebate terms are locked after the start")
+			// Settlement can credit users in separate transactions. Lock terms
+			// at the original end, even before the final settled flag is set.
+			if old.Kind == RewardRebate && common.GetTimestamp() >= old.EndAt && (old.StartAt != r.StartAt || old.EndAt != r.EndAt || old.Rules != r.Rules) {
+				return common.NewMessage("Rebate terms are locked after the end")
 			}
 			if err := r.checkSpendGroups(old.SpendGroups); err != nil {
 				return err
@@ -261,10 +265,51 @@ func SaveRewardCampaign(r *RewardCampaign, adminID int) error {
 				return common.NewMessage("Reward rules changed. Refresh and try again.")
 			}
 		}
-		data, err := common.Marshal(r)
-		if err != nil {
+		return r.recordRevision(tx, adminID)
+	})
+}
+
+func (r *RewardCampaign) recordRevision(tx *gorm.DB, adminID int) error {
+	data, err := common.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return tx.Create(&RewardRevision{CampaignID: r.ID, Version: r.Version, AdminID: adminID, Snapshot: string(data), CreatedAt: common.GetTimestamp()}).Error
+}
+
+// Keep the row for idempotent draw replays, and preserve entries and original
+// revisions. Draws, edits and per-user credits all lock this same row first.
+func DeleteRewardCampaign(id, version, adminID int) error {
+	if id <= 0 || version <= 0 || adminID <= 0 {
+		return common.NewMessage("Invalid parameters")
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var r RewardCampaign
+		if err := lockForUpdate(tx).First(&r, id).Error; err != nil {
 			return err
 		}
-		return tx.Create(&RewardRevision{CampaignID: r.ID, Version: r.Version, AdminID: adminID, Snapshot: string(data), CreatedAt: common.GetTimestamp()}).Error
+		if r.Version != version || r.Kind == rewardDeleted {
+			return common.NewMessage("Reward rules changed. Refresh and try again.")
+		}
+		// A worker can have committed some users' credits while waiting for
+		// others' pending tasks. Never cancel the remainder of such a batch.
+		if r.Kind == RewardRebate && !r.Settled {
+			var paid int64
+			if err := tx.Model(&RewardEntry{}).Where("campaign_id = ?", id).Count(&paid).Error; err != nil {
+				return err
+			}
+			if paid > 0 {
+				return common.NewMessage("Rebates are being paid. Wait for settlement to finish before deleting this campaign.")
+			}
+		}
+		r.Kind, r.Enabled, r.Version = rewardDeleted, false, version+1
+		result := tx.Model(&RewardCampaign{}).Where("id = ? AND version = ?", id, version).Updates(map[string]any{"enabled": false, "kind": r.Kind, "version": r.Version})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return common.NewMessage("Reward rules changed. Refresh and try again.")
+		}
+		return r.recordRevision(tx, adminID)
 	})
 }

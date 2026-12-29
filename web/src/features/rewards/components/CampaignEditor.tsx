@@ -58,7 +58,9 @@ export function CampaignEditor(props: Props) {
   const formId = useId()
   const client = useQueryClient()
   const c = props.campaign
-  const locked = c?.kind === 'rebate' && props.now >= c.start_at
+  // If an open editor crosses the deadline, submit edits for the server
+  // to reject rather than silently dropping them and saving only the switch.
+  const [locked] = useState(c?.kind === 'rebate' && props.now >= c.end_at)
   const form = useForm<CampaignForm>({
     defaultValues: campaignDefaults(c),
     // Locked campaigns submit only the switch, never the disabled amounts.
@@ -68,7 +70,7 @@ export function CampaignEditor(props: Props) {
   const currency = useSystemConfigStore((state) => state.config.currency)
   const [initialCurrency] = useState(currency)
   const currencyChanged =
-    kind === 'rebate' &&
+    kind !== 'gift' &&
     (initialCurrency.quotaDisplayType !== currency.quotaDisplayType ||
       initialCurrency.quotaPerUnit !== currency.quotaPerUnit ||
       initialCurrency.usdExchangeRate !== currency.usdExchangeRate ||
@@ -88,19 +90,24 @@ export function CampaignEditor(props: Props) {
   })
   function onSubmit(data: CampaignForm) {
     if (blocked) return
-    save.mutate(locked ? { ...c, enabled: data.enabled } : toCampaign(data, c))
+    save.mutate(
+      locked && c ? { ...c, enabled: data.enabled } : toCampaign(data, c)
+    )
+  }
+  const descriptions = {
+    draw: t(
+      'Thresholds use wallet currency. Costs and prizes use whole quota units. Times are local.'
+    ),
+    rebate: t(
+      'Enter amounts in the wallet currency. Check the effective amounts before saving. Times are local.'
+    ),
+    gift: t('Use whole quota units and local time.'),
   }
   return (
     <Dialog
       open
       title={c ? t('Edit campaign') : t('Create campaign')}
-      description={
-        kind === 'rebate'
-          ? t(
-              'Enter amounts in the wallet currency. Check the effective amounts before saving. Times are local.'
-            )
-          : t('Use whole quota units and local time.')
-      }
+      description={descriptions[kind]}
       onOpenChange={(open) => {
         if (!open && !save.isPending) props.onClose()
       }}
@@ -224,7 +231,9 @@ export function CampaignEditor(props: Props) {
                 'Separate IDs with commas. Exclusions always win. Leave the allowed list empty for everyone except for gifts.'
               )}
             </p>
-            {kind === 'draw' && <DrawFields disabled={save.isPending} />}
+            {kind === 'draw' && !currencyChanged && (
+              <DrawFields disabled={save.isPending} />
+            )}
             {kind === 'gift' && (
               <CampaignField
                 name='fixed'

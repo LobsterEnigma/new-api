@@ -55,6 +55,73 @@ func TestRewardConfig(t *testing.T) {
 	assert.Equal(t, int64(2), n)
 }
 
+func TestRewardDeleteDrawPreservesHistory(t *testing.T) {
+	db := setupRewards(t)
+	var r model.RewardCampaign
+	require.NoError(t, common.UnmarshalJsonStr(drawConfig(), &r))
+	require.NoError(t, model.SaveRewardCampaign(&r, 3))
+	key := common.GetUUID()
+	paid, err := model.DrawReward(1, r.ID, r.Version, key, &r.Cost)
+	require.NoError(t, err)
+	remove := func(body string) bool {
+		return callSubscriptionHandler(t, DeleteReward, 3, r.ID, body)["success"].(bool)
+	}
+	for _, body := range []string{`{}`, `{"version":0}`, `{"version":2}`} {
+		require.False(t, remove(body))
+	}
+	require.True(t, remove(`{"version":1}`))
+	require.False(t, remove(`{"version":1}`))
+	require.False(t, remove(`{"version":2}`))
+	list, err := model.ListRewardCampaigns()
+	require.NoError(t, err)
+	require.Empty(t, list)
+	views, history, err := model.PersonalRewards(1)
+	require.NoError(t, err)
+	require.Empty(t, views)
+	require.Equal(t, []model.RewardEntry{paid}, history)
+	replay, err := model.DrawReward(1, r.ID, r.Version, key, nil)
+	require.NoError(t, err)
+	require.Equal(t, paid, replay)
+	_, err = model.DrawReward(1, r.ID, r.Version, common.GetUUID(), &r.Cost)
+	require.Error(t, err)
+	r.Version++
+	require.Error(t, model.SaveRewardCampaign(&r, 3), "deletion cannot be undone by sending the new version")
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	require.Equal(t, 140, user.Quota)
+	var revisions []model.RewardRevision
+	require.NoError(t, db.Where("campaign_id = ?", r.ID).Order("version").Find(&revisions).Error)
+	require.Len(t, revisions, 2)
+	require.Equal(t, 3, revisions[1].AdminID)
+	require.Contains(t, revisions[0].Snapshot, `"kind":"draw"`)
+	require.Contains(t, revisions[1].Snapshot, `"kind":"deleted"`)
+}
+
+func TestRewardDeleteRebate(t *testing.T) {
+	db := setupRewards(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	now := common.GetTimestamp()
+	r := model.RewardCampaign{Kind: model.RewardRebate, Enabled: true, StartAt: now - 3600, EndAt: now + 300, RewardTerms: model.RewardTerms{Title: "Correction", Threshold: 1, Fixed: 15}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 3))
+	require.NoError(t, db.Create(&model.Log{UserId: 1, CreatedAt: now - 600, Type: model.LogTypeConsume, Quota: 10}).Error)
+	wallet, err := model.WalletRebates(1)
+	require.NoError(t, err)
+	require.Len(t, wallet, 1)
+	require.NoError(t, model.DeleteRewardCampaign(r.ID, r.Version, 3))
+	wallet, err = model.WalletRebates(1)
+	require.NoError(t, err)
+	require.Empty(t, wallet)
+	// Simulate the deadline passing after cancellation.
+	require.NoError(t, db.Model(&r).Update("end_at", now-120).Error)
+	require.NoError(t, model.SettleDueRewards())
+	var count int64
+	require.NoError(t, db.Model(&model.RewardEntry{}).Count(&count).Error)
+	require.Zero(t, count)
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	require.Equal(t, 100, user.Quota)
+}
+
 func TestRewardDrawAdjustmentConfig(t *testing.T) {
 	db := setupRewards(t)
 	var config map[string]any

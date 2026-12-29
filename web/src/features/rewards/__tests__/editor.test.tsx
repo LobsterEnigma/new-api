@@ -49,13 +49,13 @@ const draw: Campaign = {
   ],
 }
 
-function openEditor(campaign?: Campaign) {
+function openEditor(campaign?: Campaign, now = 10) {
   const user = userEvent.setup()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <CampaignEditor
         campaign={campaign}
-        now={10}
+        now={now}
         onClose={vi.fn()}
         onRefresh={vi.fn()}
       />
@@ -87,7 +87,73 @@ it('does not clear the payout cap when an incomplete number is typed', async () 
   expect(put).not.toHaveBeenCalled()
 })
 
-it('can pause a locked fractional rebate after switching to tokens without relabeling its amounts', async () => {
+const activeRebate: Campaign = {
+  ...draw,
+  kind: 'rebate',
+  cost: 0,
+  draw_limit: 0,
+  prizes: [],
+  threshold: 500000,
+  fixed: 250000,
+}
+
+it.each(['pause', 'rename'])(
+  'can %s an active rebate without changing large allowed or excluded IDs',
+  async (action) => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    const campaign = {
+      ...activeRebate,
+      allow_users: [2147483648],
+      deny_users: [Number.MAX_SAFE_INTEGER],
+    }
+    const user = openEditor(campaign)
+    if (action === 'pause') {
+      await user.click(screen.getByRole('switch', { name: 'Enabled' }))
+    } else {
+      await user.type(screen.getByLabelText('Title'), ' sale')
+    }
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/rewards/admin/7', {
+        ...campaign,
+        ...(action === 'pause' ? { enabled: false } : { title: 'Winter sale' }),
+      })
+    )
+  }
+)
+
+it('can rename a running rebate spanning the fall-back hour without changing its dates', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+  const campaign = {
+    ...activeRebate,
+    // Both instants display as 01:30 on Nov 1 in New York.
+    start_at: 1793511000,
+    end_at: 1793514600,
+  }
+  const user = openEditor(campaign, 1793511900)
+  await user.type(screen.getByLabelText('Title'), ' sale')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/rewards/admin/7',
+      expect.objectContaining({
+        title: 'Winter sale',
+        start_at: campaign.start_at,
+        end_at: campaign.end_at,
+      })
+    )
+  )
+})
+
+it('can pause an ended fractional rebate after switching to tokens without relabeling its amounts', async () => {
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
@@ -96,6 +162,7 @@ it('can pause a locked fractional rebate after switching to tokens without relab
     kind: 'rebate',
     cost: 0,
     draw_limit: 0,
+    end_at: 9,
     threshold: 10000000,
     fixed: 250000,
     rebate_cap: 1,
@@ -131,38 +198,47 @@ it('can pause a locked fractional rebate after switching to tokens without relab
   }
 })
 
-it('blocks saving a rebate if the wallet exchange rate changes during editing', async () => {
-  const put = vi
-    .spyOn(api, 'put')
-    .mockResolvedValue({ data: { success: true } })
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
-  const user = openEditor({
-    ...draw,
-    kind: 'rebate',
-    start_at: 100,
-    cost: 0,
-    threshold: 500000,
-    fixed: 250000,
-    prizes: [],
-  })
-  try {
-    act(() =>
-      useSystemConfigStore.getState().setConfig({
-        currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1000000 },
-      })
+it.each(['draw', 'rebate'] as const)(
+  'blocks saving a %s if the wallet exchange rate changes during editing',
+  async (kind) => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    const user = openEditor(
+      kind === 'draw'
+        ? { ...draw, draw_threshold: 500000 }
+        : {
+            ...draw,
+            kind: 'rebate',
+            start_at: 1,
+            cost: 0,
+            threshold: 500000,
+            fixed: 250000,
+            prizes: [],
+          }
     )
-    const save = screen.getByRole('button', { name: 'Save' })
-    await user.click(save)
-    expect(save).toBeDisabled()
-    expect(put).not.toHaveBeenCalled()
-  } finally {
-    act(() =>
-      useSystemConfigStore
-        .getState()
-        .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
-    )
+    try {
+      act(() =>
+        useSystemConfigStore.getState().setConfig({
+          currency: { ...DEFAULT_CURRENCY_CONFIG, quotaPerUnit: 1000000 },
+        })
+      )
+      const save = screen.getByRole('button', { name: 'Save' })
+      await user.click(save)
+      expect(save).toBeDisabled()
+      expect(put).not.toHaveBeenCalled()
+    } finally {
+      act(() =>
+        useSystemConfigStore
+          .getState()
+          .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
+      )
+    }
   }
-})
+)
 
 it('does not reinterpret gift quota as a wallet rebate after changing types', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })

@@ -16,14 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { formatTimestamp } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
+import { deleteCampaign } from '../api'
 import type { Campaign } from '../types'
 import { CampaignEditor } from './CampaignEditor'
 
@@ -31,6 +36,19 @@ type Props = { campaigns: Campaign[]; now: number; onRefresh: () => void }
 export function ManageCampaigns(props: Props) {
   const { t } = useTranslation()
   const [editing, setEditing] = useState<Campaign | 'new' | null>(null)
+  const [target, setTarget] = useState<Campaign | null>(null)
+  const client = useQueryClient()
+  const remove = useMutation({
+    mutationFn: deleteCampaign,
+    retry: false,
+    meta: { errorToast: false },
+    onSuccess: async () => {
+      toast.success(t('Deleted successfully'))
+      setTarget(null)
+      props.onRefresh()
+      await client.invalidateQueries({ queryKey: ['rewards'] })
+    },
+  })
   const kind = { draw: t('Random draw'), gift: t('Gift'), rebate: t('Rebate') }
   return (
     <div className='space-y-3'>
@@ -57,17 +75,67 @@ export function ManageCampaigns(props: Props) {
                 {formatTimestamp(c.start_at)} – {formatTimestamp(c.end_at)}
               </p>
             </div>
-            <Button
-              disabled={c.settled}
-              size='sm'
-              variant='outline'
-              onClick={() => setEditing(c)}
-            >
-              {t('Edit')}
-            </Button>
+            <div className='flex shrink-0 flex-col gap-2 sm:flex-row'>
+              <Button
+                disabled={c.settled || remove.isPending}
+                size='sm'
+                variant='outline'
+                onClick={() => setEditing(c)}
+              >
+                {t('Edit')}
+              </Button>
+              <Button
+                size='sm'
+                variant='outline'
+                className='text-destructive'
+                disabled={remove.isPending}
+                onClick={() => {
+                  remove.reset()
+                  setTarget(c)
+                }}
+              >
+                {t('Delete')}
+              </Button>
+            </div>
           </li>
         ))}
       </ul>
+      {target && (
+        <ConfirmDialog
+          open
+          destructive
+          title={t('Delete campaign?')}
+          desc={
+            <div className='space-y-2 wrap-anywhere'>
+              <p className='text-foreground font-medium'>
+                {target.title} (#{target.id})
+              </p>
+              <p>
+                {t(
+                  'This cannot be undone. Past draws and credited rewards will be kept.'
+                )}
+              </p>
+              {target.kind === 'rebate' && !target.settled && (
+                <p className='text-destructive'>
+                  {t('Unpaid rebates will be canceled.')}
+                </p>
+              )}
+            </div>
+          }
+          confirmText={t('Delete')}
+          isLoading={remove.isPending}
+          onOpenChange={(open) => {
+            if (!open && !remove.isPending) setTarget(null)
+          }}
+          handleConfirm={() => remove.mutate(target)}
+        >
+          {remove.isError && (
+            <p role='alert' className='text-destructive text-sm wrap-anywhere'>
+              {getServerErrorMessage(remove.error)}
+            </p>
+          )}
+        </ConfirmDialog>
+      )}
       {editing && (
         <CampaignEditor
           campaign={editing === 'new' ? undefined : editing}

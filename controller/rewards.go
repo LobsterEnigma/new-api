@@ -37,6 +37,26 @@ func saveReward(c *gin.Context, id int) {
 	common.ApiSuccess(c, reward)
 }
 
+func DeleteReward(c *gin.Context) {
+	if !requirePaymentCompliance(c) {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	var input struct {
+		Version int `json:"version"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2048)
+	if err != nil || id <= 0 || c.ShouldBindJSON(&input) != nil || input.Version <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := model.DeleteRewardCampaign(id, input.Version, c.GetInt("id")); err != nil {
+		rewardError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
 func MyRewards(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
 		return

@@ -67,7 +67,7 @@ function walletUnit() {
 
 // For repeating ratios round defaults in the opposite direction to saving:
 // just below the threshold or just above the cap, within a fraction of a unit.
-export function rebateInput(units = 0, roundUp = false): string {
+export function walletAmountInput(units = 0, roundUp = false): string {
   if (!units) return ''
   const unit = walletUnit()
   if (!unit || !Number.isSafeInteger(units)) return '-'
@@ -82,14 +82,23 @@ export function rebateInput(units = 0, roundUp = false): string {
   )
 }
 
-export type RebateField = 'threshold' | 'rebateCap' | 'fixed'
-export function rebateUnits(field: RebateField, value: string): number {
-  if (!value && field === 'rebateCap') return 0
+export type WalletAmountFieldName =
+  | 'threshold'
+  | 'rebateCap'
+  | 'fixed'
+  | 'drawThreshold'
+  | 'freeThreshold'
+export function walletAmountUnits(
+  field: WalletAmountFieldName,
+  value: string
+): number {
+  const optional = field !== 'fixed' && field !== 'threshold'
+  if (!value && optional) return 0
   if (value.length > maxDecimalDigits || !/^(?:\d+\.?\d*|\.\d+)$/.test(value)) {
     return Number.NaN
   }
   const amount = decimalFraction(value)
-  if (amount.numerator === 0n) return field === 'rebateCap' ? 0 : Number.NaN
+  if (amount.numerator === 0n) return optional ? 0 : Number.NaN
   const unit = walletUnit()
   if (!unit) return Number.NaN
   const numerator = amount.numerator * unit.denominator
@@ -97,7 +106,7 @@ export function rebateUnits(field: RebateField, value: string): number {
   const remainder = numerator % denominator
   if (unit.tokens && remainder !== 0n) return Number.NaN
   let units = numerator / denominator
-  if (field === 'threshold' && remainder > 0n) units++
+  if (field !== 'fixed' && field !== 'rebateCap' && remainder > 0n) units++
   if (field === 'fixed' && remainder * 2n >= denominator) units++
   return units >= 1n && units <= BigInt(maxQuota) ? Number(units) : Number.NaN
 }
@@ -105,6 +114,17 @@ export function rebateUnits(field: RebateField, value: string): number {
 function integer(value: string, min = 1, max = maxQuota): boolean {
   return /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max
 }
+
+const localTimeFormat = 'YYYY-MM-DDTHH:mm:ss'
+function campaignTimestamp(value: string, original?: number): number {
+  // A repeated local hour can represent two instants. Browsers may omit :00.
+  if (original !== undefined) {
+    const local = dayjs.unix(original).format(localTimeFormat)
+    if (value === local || `${value}:00` === local) return original
+  }
+  return parseTimestampFromInput(value)
+}
+
 export function isValidPercent(value: string): boolean {
   return (
     /^\d+(\.\d{1,2})?$/.test(value) && Number(value) > 0 && Number(value) <= 100
@@ -122,6 +142,9 @@ export const campaignSchema = z
     enabled: z.boolean(),
     start: z.string(),
     end: z.string(),
+    originalTimes: z
+      .object({ start_at: z.number(), end_at: z.number() })
+      .optional(),
     allow: z.string(),
     deny: z.string(),
     cost: z.string(),
@@ -153,9 +176,10 @@ export const campaignSchema = z
     if (!data.title || [...data.title].length > 80) {
       error(['title'], t('Enter 1–80 characters'))
     }
-    const start = parseTimestampFromInput(data.start)
+    const start = campaignTimestamp(data.start, data.originalTimes?.start_at)
+    const end = campaignTimestamp(data.end, data.originalTimes?.end_at)
     if (!(start > 0)) error(['start'], t('Select date'))
-    if (!(parseTimestampFromInput(data.end) > start)) {
+    if (!(end > start)) {
       error(['end'], t('End time must be after start time'))
     }
     for (const key of ['allow', 'deny'] as const) {
@@ -167,14 +191,18 @@ export const campaignSchema = z
         continue
       }
       const list = value.split(/[,，\s]+/)
-      if (list.length > 1000 || list.some((id) => !integer(id))) {
+      if (
+        list.length > 1000 ||
+        list.some((id) => !integer(id, 1, Number.MAX_SAFE_INTEGER))
+      ) {
         error([key], t('Enter up to 1000 positive user IDs'))
       }
     }
+    const entry = walletAmountUnits('drawThreshold', data.drawThreshold)
+    const free = walletAmountUnits('freeThreshold', data.freeThreshold)
     if (
       data.kind === 'rebate' ||
-      (data.kind === 'draw' &&
-        (Number(data.drawThreshold) > 0 || Number(data.freeThreshold) > 0))
+      (data.kind === 'draw' && (entry > 0 || free > 0))
     ) {
       const groups = data.spendGroups
       if (
@@ -191,18 +219,24 @@ export const campaignSchema = z
       }
     }
     if (data.kind === 'draw') {
-      for (const key of ['drawThreshold', 'freeThreshold'] as const) {
-        if (data[key] && !integer(data[key], 0)) {
-          error([key], t('Enter a whole number from 0 to 2147483647'))
+      for (const [key, units] of [
+        ['drawThreshold', entry],
+        ['freeThreshold', free],
+      ] as const) {
+        if (!Number.isFinite(units)) {
+          error(
+            [key],
+            t('Enter a valid wallet amount. Check the amount and precision.')
+          )
         }
       }
-      if (Number(data.freeThreshold) > 0) {
+      if (free > 0) {
         if (Number(data.cost) === 0) {
           error(
             ['freeThreshold'],
             t('Set a positive cost per draw to offer free draws based on spend')
           )
-        } else if (Number(data.freeThreshold) < Number(data.drawThreshold)) {
+        } else if (free < entry) {
           error(
             ['freeThreshold'],
             t(
@@ -257,12 +291,7 @@ export const campaignSchema = z
         }
         users.add(id)
         const rate = adjustedWinRate(total, row.delta)
-        if (
-          rate === 0 &&
-          (Number(data.cost) > 0 ||
-            Number(data.drawThreshold) > 0 ||
-            Number(data.freeThreshold) > 0)
-        ) {
+        if (rate === 0 && (Number(data.cost) > 0 || entry > 0 || free > 0)) {
           error(
             ['adjustments', i, 'delta'],
             t(
@@ -283,7 +312,7 @@ export const campaignSchema = z
     if (data.kind === 'rebate') {
       for (const field of ['threshold', 'rebateCap', 'fixed'] as const) {
         if (field === 'fixed' && data.mode === 'rate') continue
-        if (!Number.isFinite(rebateUnits(field, data[field]))) {
+        if (!Number.isFinite(walletAmountUnits(field, data[field]))) {
           error(
             [field],
             t('Enter a valid wallet amount. Check the amount and precision.')
@@ -306,14 +335,15 @@ export function campaignDefaults(c?: Campaign): CampaignForm {
     title: c?.title ?? '',
     enabled: c?.enabled ?? true,
     kind: c?.kind ?? 'draw',
-    start: start.format('YYYY-MM-DDTHH:mm:ss'),
-    end: end.format('YYYY-MM-DDTHH:mm:ss'),
+    start: start.format(localTimeFormat),
+    end: end.format(localTimeFormat),
+    originalTimes: c && { start_at: c.start_at, end_at: c.end_at },
     allow: c?.allow_users?.join(', ') ?? '',
     deny: c?.deny_users?.join(', ') ?? '',
     cost: String(c?.cost ?? 0),
     limit: String(c?.draw_limit ?? 1),
-    drawThreshold: String(c?.draw_threshold || ''),
-    freeThreshold: String(c?.free_threshold || ''),
+    drawThreshold: walletAmountInput(c?.draw_threshold),
+    freeThreshold: walletAmountInput(c?.free_threshold),
     freeLimit: String(c?.free_limit || ''),
     adjustments:
       c?.draw_adjustments?.map((row) => ({
@@ -325,11 +355,14 @@ export function campaignDefaults(c?: Campaign): CampaignForm {
       quota: String(p.quota),
       percent: String((p.bps ?? 0) / 100),
     })) ?? [emptyPrize],
-    threshold: rebateInput(c?.threshold),
-    rebateCap: rebateInput(c?.rebate_cap, true),
+    threshold: walletAmountInput(c?.threshold),
+    rebateCap: walletAmountInput(c?.rebate_cap, true),
     spendGroups: c?.spend_groups ?? [],
     mode: c?.rate_bps ? 'rate' : 'fixed',
-    fixed: c?.kind === 'rebate' ? rebateInput(c.fixed) : String(c?.fixed || ''),
+    fixed:
+      c?.kind === 'rebate'
+        ? walletAmountInput(c.fixed)
+        : String(c?.fixed || ''),
     rate: c?.rate_bps ? String(c.rate_bps / 100) : '',
   }
 }
@@ -345,14 +378,19 @@ export function basisPoints(percent: string): number {
   return Math.round(Number(percent) * 100)
 }
 export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
+  const original = c ?? data.originalTimes
   const draw = data.kind === 'draw'
   const rebate = data.kind === 'rebate'
   const rate = rebate && data.mode === 'rate'
-  const drawThreshold = draw ? Number(data.drawThreshold) : 0
-  const freeThreshold = draw ? Number(data.freeThreshold) : 0
-  const rebateCap = rebate ? rebateUnits('rebateCap', data.rebateCap) : 0
+  const drawThreshold = draw
+    ? walletAmountUnits('drawThreshold', data.drawThreshold)
+    : 0
+  const freeThreshold = draw
+    ? walletAmountUnits('freeThreshold', data.freeThreshold)
+    : 0
+  const rebateCap = rebate ? walletAmountUnits('rebateCap', data.rebateCap) : 0
   let fixed = 0
-  if (rebate && !rate) fixed = rebateUnits('fixed', data.fixed)
+  if (rebate && !rate) fixed = walletAmountUnits('fixed', data.fixed)
   if (data.kind === 'gift') fixed = Number(data.fixed)
   const tracksSpend = rebate || drawThreshold > 0 || freeThreshold > 0
   return {
@@ -361,8 +399,8 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
     title: data.title,
     enabled: data.enabled,
     kind: data.kind,
-    start_at: parseTimestampFromInput(data.start),
-    end_at: parseTimestampFromInput(data.end),
+    start_at: campaignTimestamp(data.start, original?.start_at),
+    end_at: campaignTimestamp(data.end, original?.end_at),
     allow_users: ids(data.allow),
     deny_users: ids(data.deny),
     cost: draw ? Number(data.cost) : 0,
@@ -381,7 +419,7 @@ export function toCampaign(data: CampaignForm, c?: Campaign): Campaign {
           bps: basisPoints(p.percent),
         }))
       : [],
-    threshold: rebate ? rebateUnits('threshold', data.threshold) : 0,
+    threshold: rebate ? walletAmountUnits('threshold', data.threshold) : 0,
     ...(rebateCap > 0 && { rebate_cap: rebateCap }),
     ...(drawThreshold > 0 && { draw_threshold: drawThreshold }),
     ...(freeThreshold > 0 && { free_threshold: freeThreshold }),

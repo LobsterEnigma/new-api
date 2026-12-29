@@ -23,7 +23,11 @@ func (r *RewardCampaign) scopeSpend(q *gorm.DB, groupColumn string) *gorm.DB {
 
 // Progress and draws use confirmed spend even while other tasks are pending.
 func (r *RewardCampaign) netSpend(db *gorm.DB, ids []int) (map[int]int, error) {
-	sums, _, err := r.spendWithPending(db, ids)
+	// A provider may report a completion time ahead of the server clock.
+	// Include the current second, never the campaign's exclusive end.
+	window := *r
+	window.EndAt = min(r.EndAt, common.GetTimestamp()+1)
+	sums, _, err := window.spendWithPending(db, ids)
 	return sums, err
 }
 

@@ -78,7 +78,7 @@ func WalletRebates(uid int) ([]WalletRebate, error) {
 
 func ListRewardCampaigns() ([]RewardCampaign, error) {
 	var campaigns []RewardCampaign
-	err := DB.Order("id DESC").Find(&campaigns).Error
+	err := DB.Where("kind <> ?", rewardDeleted).Order("id DESC").Find(&campaigns).Error
 	return campaigns, err
 }
 

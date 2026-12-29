@@ -30,6 +30,7 @@ func TestRewardRoutesPrivate(t *testing.T) {
 		{"GET", "/api/rewards/rebates"},
 		{"GET", "/api/rewards/self"}, {"POST", "/api/rewards/1/draw"},
 		{"GET", "/api/rewards/admin"}, {"POST", "/api/rewards/admin"}, {"PUT", "/api/rewards/admin/1"},
+		{"DELETE", "/api/rewards/admin/1"},
 	} {
 		w := httptest.NewRecorder()
 		engine.ServeHTTP(w, httptest.NewRequest(route.method, route.path, nil))
@@ -77,6 +78,39 @@ func setupDrawRateTest(t *testing.T) {
 	// Match InitEnv defaults without parsing the test process's flags.
 	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 360, 180
 	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 20, 20*60
+}
+
+func TestRewardDeleteAdmin(t *testing.T) {
+	setupDrawRateTest(t)
+	engine := gin.New()
+	SetApiRouter(engine)
+	now := common.GetTimestamp()
+	r := model.RewardCampaign{Kind: model.RewardDraw, Enabled: true, StartAt: now - 5, EndAt: now + 3600, RewardTerms: model.RewardTerms{Title: "Delete me", DrawLimit: 1, Prizes: []model.RewardPrize{{Name: "Prize", Quota: 1, BPS: 10000}}}}
+	require.NoError(t, model.SaveRewardCampaign(&r, 1))
+	request := func(role int) *httptest.ResponseRecorder {
+		name := fmt.Sprintf("delete%d", role)
+		user := model.User{Username: name, AffCode: name, Role: role, Status: common.UserStatusEnabled}
+		require.NoError(t, model.DB.Create(&user).Error)
+		session, err := service.CreateLoginSession(user.Id, "password", "", "")
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/rewards/admin/%d", r.ID), strings.NewReader(`{"version":1}`))
+		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
+	}
+	denied := request(common.RoleCommonUser)
+	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	rows, err := model.ListRewardCampaigns()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	accepted := request(common.RoleAdminUser)
+	require.Equal(t, http.StatusOK, accepted.Code, accepted.Body.String())
+	require.Contains(t, accepted.Body.String(), `"success":true`)
+	rows, err = model.ListRewardCampaigns()
+	require.NoError(t, err)
+	require.Empty(t, rows)
 }
 
 func TestRewardDrawRateLimit(t *testing.T) {

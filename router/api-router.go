@@ -189,6 +189,7 @@ func SetApiRouter(router *gin.Engine) {
 		rewards.GET("/admin", middleware.AdminAuth(), controller.AdminRewards)
 		rewards.POST("/admin", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.CreateReward)
 		rewards.PUT("/admin/:id", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.UpdateReward)
+		rewards.DELETE("/admin/:id", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.DeleteReward)
 
 		// Subscription billing (plans, purchase, admin management)
 		subscriptionRoute := apiRouter.Group("/subscription")
