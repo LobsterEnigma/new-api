@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 )
@@ -52,6 +53,9 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 	}
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != user.AuthVersion {
 		return nil, model.ErrUserSessionInactive
+	}
+	if err := business.CheckDashboardAccess(state.Role); err != nil {
+		return nil, err
 	}
 	methods, err := securityVerificationPolicy(VerificationScopeLogin, *state)
 	if err != nil || len(methods) == 0 {
@@ -103,6 +107,9 @@ func RequireLoginVerification(token, method string) (*LoginVerification, error) 
 	}
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != payload.AuthVersion {
 		return nil, model.ErrUserSessionInactive
+	}
+	if err := business.CheckDashboardAccess(state.Role); err != nil {
+		return nil, err
 	}
 	if err := requireLoginVerificationMethod(state, method); err != nil {
 		return nil, err
@@ -160,6 +167,9 @@ func CompleteLoginVerification(token string, verification *LoginVerification, me
 		var payload loginFlowPayload
 		if flow.Id != verification.Flow.Id || common.UnmarshalJsonStr(flow.Payload, &payload) != nil || payload != verification.payload {
 			return model.ErrAuthFlowInvalid
+		}
+		if err := business.CheckDashboardAccess(state.Role); err != nil {
+			return err
 		}
 		if err := requireLoginVerificationMethod(state, method); err != nil {
 			return err

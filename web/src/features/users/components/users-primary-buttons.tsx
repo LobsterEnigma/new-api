@@ -20,6 +20,7 @@ import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { TopUpHistoryButton } from '@/extensions/business/TopUpHistoryButton'
 
 import { useUsers } from './users-provider'
 
@@ -33,7 +34,8 @@ export function UsersPrimaryButtons() {
   }
 
   return (
-    <div className='flex gap-2'>
+    <div className='flex flex-wrap gap-2'>
+      <TopUpHistoryButton />
       <Button size='sm' onClick={handleCreate}>
         <Plus className='h-4 w-4' />
         {t('Add User')}

@@ -19,9 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 export const campaignKinds = ['draw', 'gift', 'rebate'] as const
-export const pluginIds = [
+const regularPluginIds = [
   ...campaignKinds,
   'subscription-enhancer',
+  'topup-history',
+] as const
+export const pluginIds = [...regularPluginIds, 'maintenance-mode'] as const
+
+// Keep reading saved manifests from older releases after retiring these UI plugins.
+const storedRegularPluginIds = [
+  ...regularPluginIds,
   'profile-ui',
   'usage-ui',
   'api-keys-ui',
@@ -40,8 +47,20 @@ const manifest = z
   .object({ id: z.enum(pluginIds), version: z.literal(1) })
   .strict()
 const registry = z
-  .array(manifest.extend({ enabled: z.boolean() }))
-  .max(pluginIds.length)
+  .array(
+    z.discriminatedUnion('id', [
+      manifest.extend({
+        id: z.enum(storedRegularPluginIds),
+        enabled: z.boolean(),
+      }),
+      manifest.extend({
+        id: z.literal('maintenance-mode'),
+        enabled: z.boolean(),
+        allow_model_calls: z.boolean().optional(),
+      }),
+    ])
+  )
+  .max(storedRegularPluginIds.length + 1)
   .refine(
     (items) => new Set(items.map((item) => item.id)).size === items.length
   )

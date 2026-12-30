@@ -67,11 +67,13 @@ const historyAmountOptions = {
 
 interface BillingHistoryDialogProps {
   open: boolean
+  adminReview?: boolean
   onOpenChange: (open: boolean) => void
 }
 
 export function BillingHistoryDialog({
   open,
+  adminReview,
   onOpenChange,
 }: BillingHistoryDialogProps) {
   const { t } = useTranslation()
@@ -110,10 +112,12 @@ export function BillingHistoryDialog({
       <Dialog
         open={open}
         onOpenChange={onOpenChange}
-        title={t('Billing History')}
-        description={t(
-          'View your topup transaction records and payment history'
-        )}
+        title={adminReview ? t('User top-up records') : t('Billing History')}
+        description={
+          adminReview
+            ? t('Review recharge orders for all users.')
+            : t('View your topup transaction records and payment history')
+        }
         contentClassName='flex max-h-(--dialog-available-height) flex-col max-sm:w-screen max-sm:max-w-none max-sm:rounded-none max-sm:p-4 sm:max-w-4xl'
         contentHeight='auto'
         bodyClassName='space-y-3'
@@ -199,6 +203,27 @@ export function BillingHistoryDialog({
               <div className='space-y-3'>
                 {records.map((record) => {
                   const statusConfig = getStatusConfig(record.status)
+                  let quotaAmount: string
+                  if (adminReview) {
+                    quotaAmount =
+                      record.status === 'success' && record.credit_quota != null
+                        ? formatQuotaWithCurrency(
+                            record.credit_quota,
+                            historyAmountOptions
+                          )
+                        : '—'
+                  } else if (showTokens && record.credit_quota != null) {
+                    quotaAmount = formatQuotaWithCurrency(
+                      record.credit_quota,
+                      historyAmountOptions
+                    )
+                  } else {
+                    quotaAmount = formatCurrencyFromUSD(
+                      record.amount,
+                      historyAmountOptions
+                    )
+                  }
+
                   return (
                     <div
                       key={record.id}
@@ -233,7 +258,17 @@ export function BillingHistoryDialog({
                             )}
                           </div>
                           <div className='text-muted-foreground text-xs'>
+                            {adminReview && `${t('Created')} · `}
                             {formatTimestamp(record.create_time)}
+                            {adminReview && (
+                              <div>
+                                {t('Completed')} ·{' '}
+                                {record.status === 'success' &&
+                                record.complete_time
+                                  ? formatTimestamp(record.complete_time)
+                                  : '—'}
+                              </div>
+                            )}
                           </div>
                         </div>
                         <StatusBadge
@@ -256,23 +291,15 @@ export function BillingHistoryDialog({
                         </div>
                         <div className='space-y-1'>
                           <Label className='text-muted-foreground text-xs'>
-                            {t('Amount')}
+                            {adminReview ? t('Credited quota') : t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {showTokens && record.credit_quota != null
-                              ? formatQuotaWithCurrency(
-                                  record.credit_quota,
-                                  historyAmountOptions
-                                )
-                              : formatCurrencyFromUSD(
-                                  record.amount,
-                                  historyAmountOptions
-                                )}
+                            {quotaAmount}
                           </div>
                         </div>
                         <div className='space-y-1'>
                           <Label className='text-muted-foreground text-xs'>
-                            {t('Payment')}
+                            {adminReview ? t('Order amount') : t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
                             {formatNumber(record.money)}
@@ -281,18 +308,20 @@ export function BillingHistoryDialog({
                       </div>
 
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
-                        <div className='mt-4 flex justify-end'>
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setConfirmTradeNo(record.trade_no)}
-                            disabled={completing}
-                          >
-                            {t('Complete Order')}
-                          </Button>
-                        </div>
-                      )}
+                      {isAdmin &&
+                        !adminReview &&
+                        record.status === 'pending' && (
+                          <div className='mt-4 flex justify-end'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setConfirmTradeNo(record.trade_no)}
+                              disabled={completing}
+                            >
+                              {t('Complete Order')}
+                            </Button>
+                          </div>
+                        )}
                     </div>
                   )
                 })}

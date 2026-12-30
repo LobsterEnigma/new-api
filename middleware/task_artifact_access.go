@@ -175,6 +175,9 @@ func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerF
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 
+		if modelCallsPaused(c) {
+			return
+		}
 		rawAccess := c.GetString(taskArtifactAccessRawContextKey)
 		present := c.GetBool(taskArtifactAccessPresentContextKey)
 		invalid := c.GetBool(taskArtifactAccessInvalidContextKey)

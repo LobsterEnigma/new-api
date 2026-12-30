@@ -17,13 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatQuotaWithCurrency } from '@/lib/currency'
+import { formatTimestampToDate } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { BusinessSettings } from '../BusinessSettings'
 import { importManifest, readRegistry } from '../registry'
+import { TopUpHistoryButton } from '../TopUpHistoryButton'
 
 it('rejects unknown plugins, executable fields, auto-enable, duplicate IDs and unsupported versions', () => {
   for (const bad of [
@@ -70,4 +76,136 @@ it('imports disabled, enables independently and removes only the disabled plugin
   fireEvent.click(toggle)
   fireEvent.click(await screen.findByRole('button', { name: 'Uninstall' }))
   await waitFor(() => expect(JSON.parse(value)).toEqual([gift]))
+})
+
+it('persists the maintenance model-call switch independently from maintenance mode', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  let value = JSON.stringify([
+    { id: 'maintenance-mode', version: 1, enabled: true },
+  ])
+  vi.spyOn(api, 'get').mockImplementation(async () => ({
+    data: { success: true, data: [{ key: 'BusinessPlugins', value }] },
+  }))
+  vi.spyOn(api, 'put').mockImplementation(async (_url, request) => {
+    value = (request as { value: string }).value
+    return { data: { success: true } }
+  })
+
+  render(
+    <QueryClientProvider client={client}>
+      <BusinessSettings />
+    </QueryClientProvider>
+  )
+  const modelCalls = await screen.findByRole('switch', {
+    name: 'Allow model API calls',
+  })
+  expect(modelCalls).not.toBeChecked()
+
+  fireEvent.click(modelCalls)
+
+  await waitFor(() => expect(modelCalls).toBeChecked())
+  expect(JSON.parse(value)).toEqual([
+    {
+      id: 'maintenance-mode',
+      version: 1,
+      enabled: true,
+      allow_model_calls: true,
+    },
+  ])
+})
+
+it('only queries recharge orders on demand for administrators while the plugin is active', async () => {
+  const client = new QueryClient()
+  const enabled = { business_plugins: ['topup-history'] }
+  const created = 1_767_530_400
+  const completed = created + 3_600
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        items: [
+          {
+            id: 8,
+            user_id: 43,
+            trade_no: 'order-paid',
+            status: 'success',
+            payment_method: 'stripe',
+            amount: 10,
+            credit_quota: 3_500_000,
+            money: 19.25,
+            create_time: created,
+            complete_time: completed,
+          },
+          {
+            id: 9,
+            user_id: 44,
+            trade_no: 'order-pending',
+            status: 'pending',
+            payment_method: 'alipay',
+            amount: 14,
+            credit_quota: 8_000_000,
+            money: 38.5,
+            create_time: created,
+          },
+        ],
+        total: 2,
+      },
+    },
+  })
+  const store = useAuthStore.getState().auth
+  store.setUser({ id: 1, username: 'operator', role: ROLE.USER })
+  client.setQueryData(STATUS_QUERY_KEY, enabled)
+  const view = render(
+    <QueryClientProvider client={client}>
+      <TopUpHistoryButton />
+    </QueryClientProvider>
+  )
+
+  try {
+    expect(
+      screen.queryByRole('button', { name: 'User top-up records' })
+    ).toBeNull()
+    expect(get).not.toHaveBeenCalled()
+
+    act(() => store.setUser({ id: 1, username: 'operator', role: ROLE.ADMIN }))
+    client.setQueryData(STATUS_QUERY_KEY, { business_plugins: [] })
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: 'User top-up records' })
+      ).toBeNull()
+    })
+    expect(get).not.toHaveBeenCalled()
+
+    client.setQueryData(STATUS_QUERY_KEY, enabled)
+    const button = await screen.findByRole('button', {
+      name: 'User top-up records',
+    })
+    expect(get).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    expect(await screen.findByText('order-paid')).toBeVisible()
+    expect(screen.getByText('User ID: 43')).toBeVisible()
+    expect(
+      screen.getByText(`Completed · ${formatTimestampToDate(completed)}`)
+    ).toBeVisible()
+    expect(screen.getByText('19.25')).toBeVisible()
+    const amountOptions = {
+      digitsLarge: 2,
+      digitsSmall: 2,
+      abbreviate: false,
+    }
+    expect(
+      screen.getByText(formatQuotaWithCurrency(3_500_000, amountOptions))
+    ).toBeVisible()
+    expect(
+      screen.queryByText(formatQuotaWithCurrency(8_000_000, amountOptions))
+    ).toBeNull()
+    expect(get).toHaveBeenCalledWith('/api/user/topup?p=1&page_size=10')
+    expect(screen.queryByRole('button', { name: 'Complete Order' })).toBeNull()
+  } finally {
+    view.unmount()
+    store.reset()
+    client.clear()
+  }
 })

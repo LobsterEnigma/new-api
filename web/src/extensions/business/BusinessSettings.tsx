@@ -69,11 +69,8 @@ export function BusinessSettings() {
     gift: t('Gift'),
     rebate: t('Rebate'),
     'subscription-enhancer': t('Subscription groups'),
-    'profile-ui': t('Premium profile interface'),
-    'usage-ui': t('Premium usage logs interface'),
-    'api-keys-ui': t('Premium API keys interface'),
-    'marketplace-ui': t('Premium model marketplace interface'),
-    'overview-ui': t('Premium overview interface'),
+    'maintenance-mode': t('Maintenance mode'),
+    'topup-history': t('User top-up records'),
   }
   return (
     <div className='bg-card mx-auto max-w-2xl divide-y rounded-2xl border px-5 sm:px-7'>
@@ -143,6 +140,23 @@ export function BusinessSettings() {
                     )
                   }
                 />
+                {plugin.id === 'maintenance-mode' && (
+                  <SettingsSwitchField
+                    controlId='maintenance-allow-model-calls'
+                    label={t('Allow model API calls')}
+                    checked={plugin.allow_model_calls === true}
+                    disabled={busy}
+                    onCheckedChange={(allowed) =>
+                      save(
+                        items.map((item) =>
+                          item.id === 'maintenance-mode'
+                            ? { ...item, allow_model_calls: allowed }
+                            : item
+                        )
+                      )
+                    }
+                  />
+                )}
                 {!plugin.enabled && (
                   <Button
                     size='sm'
@@ -168,6 +182,13 @@ export function BusinessSettings() {
                   {t('Install')}
                 </Button>
               </div>
+            )}
+            {id === 'maintenance-mode' && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'During maintenance, only administrators can sign in or use the console. New registrations are paused.'
+                )}
+              </p>
             )}
             {id === 'rebate' && (
               <p className='text-muted-foreground text-sm'>

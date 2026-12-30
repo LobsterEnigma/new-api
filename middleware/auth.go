@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -231,6 +232,10 @@ func classifyDashboardCredential(c *gin.Context) (*model.UserBase, service.AuthI
 	if lookup.user == nil {
 		return nil, service.AuthIdentity{}, dashboardCredentialUnmatched, nil
 	}
+	if err := business.CheckDashboardAccess(lookup.user.Role); err != nil {
+		setAccessTokenAuditParam(c, "failure_reason", "maintenance")
+		return nil, service.AuthIdentity{}, dashboardCredentialPAT, err
+	}
 	return lookup.user, service.AuthIdentity{UserID: lookup.user.Id, UserAuthVersion: lookup.user.AuthVersion}, dashboardCredentialPAT, nil
 }
 
@@ -383,6 +388,11 @@ func abortWithWebMessage(c *gin.Context, status int, code string, message *commo
 }
 
 func writeDashboardAuthError(c *gin.Context, err error) {
+	if errors.Is(err, business.ErrDashboardMaintenance) {
+		c.Header("Cache-Control", "no-store")
+		abortWithWebMessage(c, http.StatusServiceUnavailable, business.MaintenanceCode, common.NewMessage(business.MaintenanceMessage))
+		return
+	}
 	if errors.Is(err, model.ErrAccessTokenExpired) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "ACCESS_TOKEN_EXPIRED", common.NewMessage("Unauthorized, the access token has expired"))
 		return
@@ -533,6 +543,9 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 
 func TokenAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if c.GetString(RouteTagKey) != "old_api" && modelCallsPaused(c) {
+			return
+		}
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
 		// 检查path包含/v1/messages 或 /v1/models

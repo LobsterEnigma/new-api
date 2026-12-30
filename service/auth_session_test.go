@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -366,6 +367,53 @@ func TestLoginSessionCreateRefreshAndRevoke(t *testing.T) {
 	require.NoError(t, RevokeByRefreshToken(refreshed.RefreshToken, refreshed.Session.SID, "logout"))
 	_, _, err = ValidateLoginSession(identity)
 	assert.True(t, errors.Is(err, ErrLoginSessionRevoked))
+}
+
+func TestMaintenanceModeBlocksRegularSessionsAndKeepsAdminLogin(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "test-agent")
+	require.NoError(t, err)
+	identity, err := ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+
+	common.OptionMapRWMutex.Lock()
+	previousMap := common.OptionMap
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	previous := common.OptionMap[business.OptionKey]
+	common.OptionMap[business.OptionKey] = `[{"id":"maintenance-mode","version":1,"enabled":true}]`
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		if previousMap == nil {
+			common.OptionMap = nil
+		} else {
+			common.OptionMap[business.OptionKey] = previous
+		}
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	_, _, err = ValidateLoginSession(identity)
+	assert.ErrorIs(t, err, business.ErrDashboardMaintenance)
+	_, _, err = RefreshLoginSession(bundle.RefreshToken, bundle.Session.SID, "127.0.0.1", "test-agent")
+	assert.ErrorIs(t, err, ErrRefreshTokenInvalid)
+	_, err = CreateLoginSession(user.Id, "password", "127.0.0.1", "test-agent")
+	assert.ErrorIs(t, err, business.ErrDashboardMaintenance)
+
+	admin := &model.User{
+		Username: "session-admin", Password: "unused-password-hash", Role: common.RoleAdminUser,
+		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "session-admin",
+	}
+	require.NoError(t, model.DB.Create(admin).Error)
+	adminBundle, err := CreateLoginSession(admin.Id, "password", "127.0.0.1", "test-agent")
+	require.NoError(t, err)
+	adminIdentity, err := ParseAccessToken(adminBundle.AccessToken)
+	require.NoError(t, err)
+	_, adminUser, err := ValidateLoginSession(adminIdentity)
+	require.NoError(t, err)
+	assert.Equal(t, common.RoleAdminUser, adminUser.Role)
 }
 
 func TestIndependentRedisSessionRevokeConvergesAfterCacheTTL(t *testing.T) {

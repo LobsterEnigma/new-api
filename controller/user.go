@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
@@ -228,7 +229,8 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 func passwordRegistrationPolicy() (requireEmail bool, err error) {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
-	if !common.RegisterEnabled {
+	plugins, _ := business.Parse(common.OptionMap[business.OptionKey])
+	if plugins.MaintenancePolicy().Enabled || !common.RegisterEnabled {
 		return false, common.NewMessage("New user registration has been disabled by administrator")
 	}
 	if !common.PasswordRegisterEnabled {

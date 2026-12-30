@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -454,6 +455,9 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 				recordLegacyGitHubBindingAudit(c, user, false, map[string]any{"legacy_id": legacyID, "provider_user_id": oauthUser.ProviderUserID, "reason": reason})
 				return nil, nil, &OAuthLegacyBindingNotConfirmedError{}
 			}
+			if err := business.CheckDashboardAccess(state.Role); err != nil {
+				return nil, nil, err
+			}
 			written := false
 			err = model.DB.Transaction(func(tx *gorm.DB) error {
 				var err error
@@ -476,7 +480,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	}
 
 	// User doesn't exist, create new user if registration is enabled
-	if !common.RegisterEnabled {
+	if business.CurrentMaintenance().Enabled || !common.RegisterEnabled {
 		return nil, nil, &OAuthRegistrationDisabledError{}
 	}
 

@@ -139,6 +139,11 @@ func GetStatus(c *gin.Context) {
 		}
 	}
 	data["business_plugins"] = enabled
+	if maintenance := plugins.MaintenancePolicy(); maintenance.Enabled {
+		data["register_enabled"] = false
+		data["maintenance_mode"] = true
+		data["maintenance_allow_model_calls"] = maintenance.AllowModelCalls
+	}
 	if layout := publicWalletLayout(common.OptionMap["WalletLayout"]); layout != nil {
 		data["wallet_layout"] = layout
 	}

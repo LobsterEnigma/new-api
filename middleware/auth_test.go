@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -47,6 +48,52 @@ func setupDashboardAuthMiddlewareTest(t *testing.T) {
 		common.RedisEnabled = previousRedis
 		common.SessionSecret = previousSecret
 	})
+}
+
+func TestRequireModelServiceFollowsMaintenanceCallSwitch(t *testing.T) {
+	common.OptionMapRWMutex.Lock()
+	previousMap := common.OptionMap
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	previous := common.OptionMap[business.OptionKey]
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		if previousMap == nil {
+			common.OptionMap = nil
+		} else {
+			common.OptionMap[business.OptionKey] = previous
+		}
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	for _, tc := range []struct {
+		name       string
+		allowCalls bool
+		wantStatus int
+	}{
+		{name: "blocked by default", wantStatus: http.StatusServiceUnavailable},
+		{name: "allowed by switch", allowCalls: true, wantStatus: http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `[{"id":"maintenance-mode","version":1,"enabled":true}]`
+			if tc.allowCalls {
+				raw = `[{"id":"maintenance-mode","version":1,"enabled":true,"allow_model_calls":true}]`
+			}
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap[business.OptionKey] = raw
+			common.OptionMapRWMutex.Unlock()
+
+			gin.SetMode(gin.TestMode)
+			engine := gin.New()
+			engine.GET("/v1/models", RequireModelService, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+
+			require.Equal(t, tc.wantStatus, response.Code)
+		})
+	}
 }
 
 func issueExpiredDashboardAccessToken(t *testing.T, identity service.AuthIdentity) string {

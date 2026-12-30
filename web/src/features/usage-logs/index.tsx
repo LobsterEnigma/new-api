@@ -23,10 +23,8 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { activePlugins } from '@/extensions/business/registry'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
-import { useStatus } from '@/hooks/use-status'
 
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
 import {
@@ -59,8 +57,6 @@ const SECTION_META: Record<UsageLogsSectionId, { titleKey: string }> = {
 
 function UsageLogsContent() {
   const { t } = useTranslation()
-  const { status } = useStatus()
-  const premium = activePlugins(status?.business_plugins).includes('usage-ui')
   const navigate = useNavigate()
   const params = route.useParams()
   const activeCategory: UsageLogsSectionId =
@@ -143,9 +139,7 @@ function UsageLogsContent() {
           )}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div
-            className={`flex h-full min-h-0 flex-col gap-4 ${premium ? 'bg-card/60 rounded-2xl border p-3 shadow-sm sm:p-4' : ''}`}
-          >
+          <div className='flex h-full min-h-0 flex-col gap-4'>
             {showTaskSwitcher && (
               <Tabs value={activeCategory} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
