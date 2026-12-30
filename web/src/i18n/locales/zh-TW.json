@@ -7987,6 +7987,11 @@
     "Zhipu V4": "智譜 V4",
     "{{amount}} more to qualify": "還差 {{amount}} 達標",
     "{{amount}} quota units": "{{amount}} 額度",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Premium profile interface": "高級個人資料介面",
+    "Premium usage logs interface": "高級使用日誌介面",
+    "Premium API keys interface": "高級 API 金鑰介面",
+    "Premium model marketplace interface": "高級模型廣場介面",
+    "Premium overview interface": "高級總覽介面"
   }
 }

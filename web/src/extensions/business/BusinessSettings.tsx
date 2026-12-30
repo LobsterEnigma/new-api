@@ -69,6 +69,11 @@ export function BusinessSettings() {
     gift: t('Gift'),
     rebate: t('Rebate'),
     'subscription-enhancer': t('Subscription groups'),
+    'profile-ui': t('Premium profile interface'),
+    'usage-ui': t('Premium usage logs interface'),
+    'api-keys-ui': t('Premium API keys interface'),
+    'marketplace-ui': t('Premium model marketplace interface'),
+    'overview-ui': t('Premium overview interface'),
   }
   return (
     <div className='bg-card mx-auto max-w-2xl divide-y rounded-2xl border px-5 sm:px-7'>

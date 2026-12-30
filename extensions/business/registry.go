@@ -24,14 +24,14 @@ func Parse(raw string) (Registry, error) {
 		return Registry{}, nil
 	}
 	var fields []map[string]any
-	if len(raw) > 4096 || common.UnmarshalJsonStr(raw, &fields) != nil || fields == nil || len(fields) > 4 {
+	if len(raw) > 4096 || common.UnmarshalJsonStr(raw, &fields) != nil || fields == nil || len(fields) > 9 {
 		return nil, common.NewMessage("Invalid parameters")
 	}
 	items := make(Registry, 0, len(fields))
 	for _, field := range fields {
 		id, _ := field["id"].(string)
 		enabled, ok := field["enabled"].(bool)
-		if !ok || len(field) != 3 || field["version"] != float64(1) || !slices.Contains([]string{"draw", "gift", "rebate", Subscription}, id) {
+		if !ok || len(field) != 3 || field["version"] != float64(1) || !slices.Contains([]string{"draw", "gift", "rebate", Subscription, "profile-ui", "usage-ui", "api-keys-ui", "marketplace-ui", "overview-ui"}, id) {
 			return nil, common.NewMessage("Invalid parameters")
 		}
 		if slices.ContainsFunc(items, func(prev Manifest) bool { return prev.ID == id }) {

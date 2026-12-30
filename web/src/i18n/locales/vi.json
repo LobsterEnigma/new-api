@@ -7987,6 +7987,11 @@
     "Zhipu V4": "Zhipu V4",
     "{{amount}} more to qualify": "Cần thêm {{amount}} để đủ điều kiện",
     "{{amount}} quota units": "{{amount}} đơn vị hạn mức",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Premium profile interface": "Giao diện hồ sơ cao cấp",
+    "Premium usage logs interface": "Giao diện nhật ký sử dụng cao cấp",
+    "Premium API keys interface": "Giao diện khóa API cao cấp",
+    "Premium model marketplace interface": "Giao diện chợ mô hình cao cấp",
+    "Premium overview interface": "Giao diện tổng quan cao cấp"
   }
 }

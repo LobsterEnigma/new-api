@@ -7987,6 +7987,11 @@
     "Zhipu V4": "Zhipu V 4",
     "{{amount}} more to qualify": "達成まであと {{amount}}",
     "{{amount}} quota units": "{{amount}} クォータ単位",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Premium profile interface": "プレミアムプロフィール画面",
+    "Premium usage logs interface": "プレミアム利用ログ画面",
+    "Premium API keys interface": "プレミアム API キー画面",
+    "Premium model marketplace interface": "プレミアムモデル一覧画面",
+    "Premium overview interface": "プレミアム概要画面"
   }
 }

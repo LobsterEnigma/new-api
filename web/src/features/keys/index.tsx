@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { activePlugins } from '@/extensions/business/registry'
+import { useStatus } from '@/hooks/use-status'
 
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
@@ -27,6 +29,10 @@ import { ApiKeysTable } from './components/api-keys-table'
 
 export function ApiKeys() {
   const { t } = useTranslation()
+  const { status } = useStatus()
+  const premium = activePlugins(status?.business_plugins).includes(
+    'api-keys-ui'
+  )
   return (
     <ApiKeysProvider>
       <SectionPageLayout fixedContent>
@@ -35,7 +41,15 @@ export function ApiKeys() {
           <ApiKeysPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <ApiKeysTable />
+          <div
+            className={
+              premium
+                ? 'bg-card/70 h-full overflow-hidden rounded-2xl border shadow-sm'
+                : 'h-full'
+            }
+          >
+            <ApiKeysTable />
+          </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
 

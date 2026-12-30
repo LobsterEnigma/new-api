@@ -21,6 +21,7 @@ import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
+import { activePlugins } from '@/extensions/business/registry'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -34,6 +35,7 @@ import { useProfile } from './hooks'
 export function Profile() {
   const { profile, loading, refreshProfile } = useProfile()
   const { status } = useStatus()
+  const premium = activePlugins(status?.business_plugins).includes('profile-ui')
   const permissions = useAuthStore((s) => s.auth.user?.permissions)
 
   const checkinEnabled = status?.checkin_enabled === true
@@ -48,7 +50,9 @@ export function Profile() {
 
   return (
     <Main>
-      <div className='min-h-0 flex-1 overflow-auto px-3 py-3 sm:px-4 sm:py-6'>
+      <div
+        className={`min-h-0 flex-1 overflow-auto px-3 py-3 sm:px-4 sm:py-6 ${premium ? 'bg-[radial-gradient(ellipse_at_top_right,color-mix(in_oklch,var(--primary)_9%,transparent),transparent_48%)]' : ''}`}
+      >
         <CardStaggerContainer className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-6'>
           <CardStaggerItem>
             <ProfileHeader profile={profile} loading={loading} />

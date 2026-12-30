@@ -7987,6 +7987,11 @@
     "Zhipu V4": "Zhipu V4",
     "{{amount}} more to qualify": "Encore {{amount}} pour atteindre le seuil",
     "{{amount}} quota units": "{{amount}} unités de quota",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Premium profile interface": "Interface de profil premium",
+    "Premium usage logs interface": "Interface des journaux d’utilisation premium",
+    "Premium API keys interface": "Interface des clés API premium",
+    "Premium model marketplace interface": "Interface premium du catalogue de modèles",
+    "Premium overview interface": "Interface premium de la vue d’ensemble"
   }
 }

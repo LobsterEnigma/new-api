@@ -21,6 +21,8 @@ import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
+import { activePlugins } from '@/extensions/business/registry'
+import { useStatus } from '@/hooks/use-status'
 
 import {
   LoadingSkeleton,
@@ -38,6 +40,10 @@ import { usePricingData } from './hooks/use-pricing-data'
 
 export function Pricing() {
   const { t } = useTranslation()
+  const { status } = useStatus()
+  const premium = activePlugins(status?.business_plugins).includes(
+    'marketplace-ui'
+  )
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
   )
@@ -178,7 +184,9 @@ export function Pricing() {
           }}
         />
         <PageTransition className='relative mx-auto w-full max-w-[1800px] px-3 pt-16 pb-8 sm:px-6 sm:pt-20 sm:pb-10 xl:px-8'>
-          <header className='mx-auto mb-5 max-w-3xl pt-5 text-center sm:mb-10 sm:pt-10'>
+          <header
+            className={`mx-auto mb-5 max-w-3xl pt-5 text-center sm:mb-10 sm:pt-10 ${premium ? 'border-border/50 bg-card/35 rounded-[2rem] border px-5 pb-5 shadow-sm backdrop-blur-xl sm:px-8 sm:pb-8' : ''}`}
+          >
             <h1 className='text-[clamp(2rem,5.5vw,3.5rem)] leading-[1.15] font-bold tracking-tight'>
               {t('Model Square')}
             </h1>

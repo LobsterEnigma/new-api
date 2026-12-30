@@ -19,7 +19,15 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 export const campaignKinds = ['draw', 'gift', 'rebate'] as const
-export const pluginIds = [...campaignKinds, 'subscription-enhancer'] as const
+export const pluginIds = [
+  ...campaignKinds,
+  'subscription-enhancer',
+  'profile-ui',
+  'usage-ui',
+  'api-keys-ui',
+  'marketplace-ui',
+  'overview-ui',
+] as const
 export type PluginId = (typeof pluginIds)[number]
 
 export function activePlugins(value: unknown) {
