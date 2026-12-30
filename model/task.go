@@ -72,6 +72,10 @@ type Task struct {
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data        json.RawMessage `json:"data" gorm:"type:json"`
+	// Submission and poll settlement may finish in either order. Each clears
+	// only its own hold; NULL on pre-migration rows means already settled.
+	SubmissionPending bool `json:"-" gorm:"column:reward_submission_pending"`
+	BillingPending    bool `json:"-" gorm:"column:reward_billing_pending"`
 }
 
 func (t *Task) SetData(data any) {
@@ -629,7 +633,17 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	query := DB.Model(t).Where("status = ?", fromStatus).Select("*").Omit("reward_submission_pending")
+	if fromStatus == TaskStatusSuccess || fromStatus == TaskStatusFailure {
+		// A late result refresh must not overwrite the settlement winner.
+		if t.Status != fromStatus {
+			return false, nil
+		}
+		query = query.Omit("quota", "reward_submission_pending", "reward_billing_pending", "updated_at")
+	} else if t.Status == TaskStatusSuccess {
+		t.BillingPending = true
+	}
+	result := query.Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}

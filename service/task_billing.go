@@ -308,6 +308,20 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	return true
 }
 
+// commitTaskQuota also releases the settlement hold when the original charge
+// stands. A failed write must never be followed by a separate release.
+func commitTaskQuota(ctx context.Context, task *model.Task) {
+	var err error
+	if task.BillingPending {
+		err = task.FinalizeTaskBilling()
+	} else {
+		err = task.UpdateQuota()
+	}
+	if err != nil {
+		logger.LogError(ctx, common.LogText("failed to write back the settled task quota, task %s: %s", task.TaskID, err.Error()))
+	}
+}
+
 // RecalculateTaskQuota 通用的异步差额结算。
 // actualQuota 是任务完成后的实际应扣额度，与预扣额度 (task.Quota) 做差额结算。
 // reason 写入日志内容（例如按 token 重算或 adaptor 调整）。
@@ -322,6 +336,9 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	if quotaDelta == 0 {
 		logger.LogInfo(ctx, common.LogText("task %s pre-consumed quota matches the actual quota (%s, %s)",
 			task.TaskID, logger.LogQuota(actualQuota), reason.Error()))
+		if task.BillingPending {
+			commitTaskQuota(ctx, task)
+		}
 		return
 	}
 
@@ -343,9 +360,7 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	taskAdjustTokenQuota(ctx, task, quotaDelta)
 
 	task.Quota = actualQuota
-	if err := task.UpdateQuota(); err != nil {
-		logger.LogError(ctx, common.LogText("failed to write back the settled task quota, task %s: %s", task.TaskID, err.Error()))
-	}
+	commitTaskQuota(ctx, task)
 
 	// 提交阶段已经累计过一次请求；结算阶段只调整最终用量。
 	model.UpdateUserUsedQuota(task.UserId, quotaDelta)
