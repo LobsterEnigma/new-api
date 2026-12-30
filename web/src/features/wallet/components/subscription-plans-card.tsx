@@ -45,6 +45,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { Subscriptions } from '@/extensions/wallet/Subscriptions'
 import {
   getPublicPlans,
   getSelfSubscriptionFull,
@@ -56,6 +57,7 @@ import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
+import { formatUSDPrice } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -298,6 +300,176 @@ export function SubscriptionPlansCard({
     return null
   }
 
+  const controls = (
+    <div className='flex w-full items-center gap-2 sm:w-auto'>
+      <Select
+        items={[
+          {
+            value: 'subscription_first',
+            label: (
+              <>
+                {getBillingPreferenceLabel('subscription_first', t)}
+                {disablePref ? ` (${t('No Active')})` : ''}
+              </>
+            ),
+          },
+          {
+            value: 'wallet_first',
+            label: getBillingPreferenceLabel('wallet_first', t),
+          },
+          {
+            value: 'subscription_only',
+            label: (
+              <>
+                {getBillingPreferenceLabel('subscription_only', t)}
+                {disablePref ? ` (${t('No Active')})` : ''}
+              </>
+            ),
+          },
+          {
+            value: 'wallet_only',
+            label: getBillingPreferenceLabel('wallet_only', t),
+          },
+        ]}
+        value={billingPreference}
+        onValueChange={(v) => v !== null && handlePreferenceChange(v)}
+      >
+        <SelectTrigger
+          aria-label={t('Billing Mode')}
+          className='h-8 flex-1 text-xs sm:w-[140px] sm:flex-none'
+        >
+          <SelectValue>
+            {getBillingPreferenceLabel(billingPreference, t)}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent alignItemWithTrigger={false}>
+          <SelectGroup>
+            <SelectItem value='subscription_first' disabled={disablePref}>
+              {getBillingPreferenceLabel('subscription_first', t)}
+              {disablePref ? ` (${t('No Active')})` : ''}
+            </SelectItem>
+            <SelectItem value='wallet_first'>
+              {getBillingPreferenceLabel('wallet_first', t)}
+            </SelectItem>
+            <SelectItem value='subscription_only' disabled={disablePref}>
+              {getBillingPreferenceLabel('subscription_only', t)}
+              {disablePref ? ` (${t('No Active')})` : ''}
+            </SelectItem>
+            <SelectItem value='wallet_only'>
+              {getBillingPreferenceLabel('wallet_only', t)}
+            </SelectItem>
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+      <Button
+        variant='ghost'
+        size='icon'
+        className='h-8 w-8'
+        aria-label={t('Refresh')}
+        onClick={handleRefresh}
+        disabled={refreshing}
+      >
+        <RefreshCw
+          className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+        />
+      </Button>
+    </div>
+  )
+  const warning = disablePref && isSubPref && (
+    <p className='text-muted-foreground mt-2 text-xs'>
+      {billingPreference === 'subscription_only'
+        ? t(
+            'Preference saved as {{pref}}, but no active subscription. Requests will be rejected.',
+            { pref: t('Subscription Only') }
+          )
+        : t(
+            'Preference saved as {{pref}}, but no active subscription. Wallet will be used automatically.',
+            { pref: t('Subscription First') }
+          )}
+    </p>
+  )
+  const buy = (p: PlanRecord) => {
+    setSelectedPlan(p)
+    setPurchaseOpen(true)
+  }
+  const dialog = (
+    <SubscriptionPurchaseDialog
+      open={purchaseOpen}
+      onOpenChange={(open) => {
+        setPurchaseOpen(open)
+        if (!open) {
+          fetchSelfSubscription()
+        }
+      }}
+      plan={selectedPlan}
+      enableStripe={enableStripe}
+      enableCreem={enableCreem}
+      enableWaffoPancake={enableWaffoPancake}
+      enableOnlineTopUp={enableOnlineTopUp}
+      epayMethods={epayMethods}
+      userQuota={userQuota}
+      onPurchaseSuccess={onPurchaseSuccess}
+      purchaseLimit={
+        selectedPlan?.plan?.max_purchase_per_user
+          ? Number(selectedPlan.plan.max_purchase_per_user)
+          : undefined
+      }
+      purchaseCount={
+        selectedPlan?.plan?.id
+          ? planPurchaseCountMap.get(selectedPlan.plan.id)
+          : undefined
+      }
+    />
+  )
+  if (enhanced) {
+    return (
+      <>
+        <Subscriptions
+          records={allSubscriptions}
+          plans={plans}
+          counts={planPurchaseCountMap}
+          titles={planTitleMap}
+          summary={
+            <>
+              {availableCount > 0 && (
+                <StatusBadge
+                  label={`${availableCount} ${t('active')}`}
+                  variant='success'
+                  type='text'
+                  showDot
+                  copyable={false}
+                />
+              )}
+              {usedUpCount > 0 && (
+                <StatusBadge
+                  label={`${usedUpCount} ${t('Used up')}`}
+                  variant='warning'
+                  type='text'
+                  showDot
+                  copyable={false}
+                />
+              )}
+              {!hasActive && (
+                <StatusBadge
+                  label={t('No Active')}
+                  variant='neutral'
+                  type='text'
+                  showDot
+                  copyable={false}
+                />
+              )}
+            </>
+          }
+          controls={controls}
+          warning={warning}
+          isCurrent={isCurrent}
+          remainingDays={getRemainingDays}
+          onBuy={buy}
+        />
+        {dialog}
+      </>
+    )
+  }
   return (
     <>
       <TitledCard
@@ -316,56 +488,23 @@ export function SubscriptionPlansCard({
                 {t('My Subscriptions')}
               </span>
               <span className='flex items-center gap-1.5 text-xs font-medium'>
-                {enhanced ? (
-                  <>
-                    {availableCount > 0 && (
-                      <StatusBadge
-                        label={`${availableCount} ${t('active')}`}
-                        variant='success'
-                        type='text'
-                        showDot
-                        copyable={false}
-                      />
-                    )}
-                    {usedUpCount > 0 && (
-                      <StatusBadge
-                        label={`${usedUpCount} ${t('Used up')}`}
-                        variant='warning'
-                        type='text'
-                        showDot
-                        copyable={false}
-                      />
-                    )}
-                    {!hasActive && (
-                      <StatusBadge
-                        label={t('No Active')}
-                        variant='neutral'
-                        type='text'
-                        showDot
-                        copyable={false}
-                      />
-                    )}
-                  </>
+                <span
+                  className={cn(
+                    'size-1.5 shrink-0 rounded-full',
+                    hasActive ? dotColorMap.success : dotColorMap.neutral
+                  )}
+                  aria-hidden='true'
+                />
+                {hasActive ? (
+                  <span className={cn(textColorMap.success)}>
+                    {activeSubscriptions.length} {t('active')}
+                  </span>
                 ) : (
-                  <>
-                    <span
-                      className={cn(
-                        'size-1.5 shrink-0 rounded-full',
-                        hasActive ? dotColorMap.success : dotColorMap.neutral
-                      )}
-                      aria-hidden='true'
-                    />
-                    {hasActive ? (
-                      <span className={cn(textColorMap.success)}>
-                        {activeSubscriptions.length} {t('active')}
-                      </span>
-                    ) : (
-                      <span className='text-muted-foreground'>
-                        {t('No Active')}
-                      </span>
-                    )}
-                  </>
+                  <span className='text-muted-foreground'>
+                    {t('No Active')}
+                  </span>
                 )}
+
                 {allSubscriptions.length > activeSubscriptions.length && (
                   <>
                     <span className='text-muted-foreground/30'>·</span>
@@ -377,97 +516,10 @@ export function SubscriptionPlansCard({
                 )}
               </span>
             </div>
-            <div className='flex w-full items-center gap-2 sm:w-auto'>
-              <Select
-                items={[
-                  {
-                    value: 'subscription_first',
-                    label: (
-                      <>
-                        {getBillingPreferenceLabel('subscription_first', t)}
-                        {disablePref ? ` (${t('No Active')})` : ''}
-                      </>
-                    ),
-                  },
-                  {
-                    value: 'wallet_first',
-                    label: getBillingPreferenceLabel('wallet_first', t),
-                  },
-                  {
-                    value: 'subscription_only',
-                    label: (
-                      <>
-                        {getBillingPreferenceLabel('subscription_only', t)}
-                        {disablePref ? ` (${t('No Active')})` : ''}
-                      </>
-                    ),
-                  },
-                  {
-                    value: 'wallet_only',
-                    label: getBillingPreferenceLabel('wallet_only', t),
-                  },
-                ]}
-                value={billingPreference}
-                onValueChange={(v) => v !== null && handlePreferenceChange(v)}
-              >
-                <SelectTrigger className='h-8 flex-1 text-xs sm:w-[140px] sm:flex-none'>
-                  <SelectValue>
-                    {getBillingPreferenceLabel(billingPreference, t)}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
-                  <SelectGroup>
-                    <SelectItem
-                      value='subscription_first'
-                      disabled={disablePref}
-                    >
-                      {getBillingPreferenceLabel('subscription_first', t)}
-                      {disablePref ? ` (${t('No Active')})` : ''}
-                    </SelectItem>
-                    <SelectItem value='wallet_first'>
-                      {getBillingPreferenceLabel('wallet_first', t)}
-                    </SelectItem>
-                    <SelectItem
-                      value='subscription_only'
-                      disabled={disablePref}
-                    >
-                      {getBillingPreferenceLabel('subscription_only', t)}
-                      {disablePref ? ` (${t('No Active')})` : ''}
-                    </SelectItem>
-                    <SelectItem value='wallet_only'>
-                      {getBillingPreferenceLabel('wallet_only', t)}
-                    </SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <Button
-                variant='ghost'
-                size='icon'
-                className='h-8 w-8'
-                aria-label={t('Refresh')}
-                onClick={handleRefresh}
-                disabled={refreshing}
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
-                />
-              </Button>
-            </div>
+            {controls}
           </div>
 
-          {disablePref && isSubPref && (
-            <p className='text-muted-foreground mt-2 text-xs'>
-              {billingPreference === 'subscription_only'
-                ? t(
-                    'Preference saved as {{pref}}, but no active subscription. Requests will be rejected.',
-                    { pref: t('Subscription Only') }
-                  )
-                : t(
-                    'Preference saved as {{pref}}, but no active subscription. Wallet will be used automatically.',
-                    { pref: t('Subscription First') }
-                  )}
-            </p>
-          )}
+          {warning}
 
           {hasAny && (
             <>
@@ -493,11 +545,10 @@ export function SubscriptionPlansCard({
                     />
                   )
                   if (isActive) {
-                    const usedUp = enhanced && isUsedUp(subscription)
                     statusBadge = (
                       <StatusBadge
-                        label={usedUp ? t('Used up') : t('Active')}
-                        variant={usedUp ? 'warning' : 'success'}
+                        label={t('Active')}
+                        variant='success'
                         copyable={false}
                       />
                     )
@@ -583,13 +634,9 @@ export function SubscriptionPlansCard({
                           </span>
                         )}
                       </div>
-                      {(enhanced ? remainAmount : totalAmount) > 0 &&
-                        isActive && (
-                          <Progress
-                            value={usagePercent}
-                            className='mt-2 h-1.5'
-                          />
-                        )}
+                      {totalAmount > 0 && isActive && (
+                        <Progress value={usagePercent} className='mt-2 h-1.5' />
+                      )}
                     </div>
                   )
                 })}
@@ -611,7 +658,7 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = Number(plan.price_amount || 0).toFixed(2)
+              const price = formatUSDPrice(plan.price_amount)
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0
@@ -666,7 +713,7 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        ${price}
+                        {price}
                       </span>
                     </div>
 
@@ -699,10 +746,7 @@ export function SubscriptionPlansCard({
                       <Button
                         variant='outline'
                         className='w-full'
-                        onClick={() => {
-                          setSelectedPlan(p)
-                          setPurchaseOpen(true)
-                        }}
+                        onClick={() => buy(p)}
                       >
                         {t('Subscribe Now')}
                       </Button>
@@ -718,34 +762,7 @@ export function SubscriptionPlansCard({
           </p>
         )}
       </TitledCard>
-
-      <SubscriptionPurchaseDialog
-        open={purchaseOpen}
-        onOpenChange={(open) => {
-          setPurchaseOpen(open)
-          if (!open) {
-            fetchSelfSubscription()
-          }
-        }}
-        plan={selectedPlan}
-        enableStripe={enableStripe}
-        enableCreem={enableCreem}
-        enableWaffoPancake={enableWaffoPancake}
-        enableOnlineTopUp={enableOnlineTopUp}
-        epayMethods={epayMethods}
-        userQuota={userQuota}
-        onPurchaseSuccess={onPurchaseSuccess}
-        purchaseLimit={
-          selectedPlan?.plan?.max_purchase_per_user
-            ? Number(selectedPlan.plan.max_purchase_per_user)
-            : undefined
-        }
-        purchaseCount={
-          selectedPlan?.plan?.id
-            ? planPurchaseCountMap.get(selectedPlan.plan.id)
-            : undefined
-        }
-      />
+      {dialog}
     </>
   )
 }

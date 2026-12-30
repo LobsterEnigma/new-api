@@ -17,17 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
+import { ChevronDown, Gift, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Progress } from '@/components/ui/progress'
 import { getWalletRebates } from '@/features/rewards/api'
 import { useRewardFormat } from '@/features/rewards/hooks/use-reward-format'
 import { formatTimestamp } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
-export function WalletRebates() {
+export function WalletRebates({ compact = false }: { compact?: boolean }) {
   const { t } = useTranslation()
   const { percent, wallet: quota } = useRewardFormat()
   const userId = useAuthStore((s) => s.auth.user?.id ?? 0)
@@ -47,7 +52,7 @@ export function WalletRebates() {
     return null
   }
 
-  return (
+  const details = (
     <section
       aria-label={t('Active rebates')}
       className='w-full rounded-lg border px-3 sm:px-5'
@@ -146,5 +151,39 @@ export function WalletRebates() {
         )}
       </p>
     </section>
+  )
+
+  if (!compact) return details
+  const first = query.data[0]
+  return (
+    <Collapsible className='bg-muted/45 rounded-xl'>
+      <CollapsibleTrigger className='group flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-xs sm:gap-3 sm:px-4 sm:text-sm'>
+        <Gift aria-hidden className='text-primary size-4 shrink-0' />
+        <span className='truncate font-medium'>{first.title}</span>
+        {query.data.length > 1 && (
+          <span className='text-muted-foreground'>
+            +{query.data.length - 1}
+          </span>
+        )}
+        <span className='text-muted-foreground ml-auto hidden shrink-0 sm:block'>
+          {(first.spend ?? 0) >= first.threshold
+            ? t('Threshold met')
+            : t('{{amount}} more to qualify', {
+                amount: quota(first.threshold - (first.spend ?? 0)),
+              })}
+        </span>
+        <span className='ml-auto shrink-0 sm:ml-2'>
+          {t('Estimated rebate')}{' '}
+          <strong className='tabular-nums'>
+            {quota(first.estimated_rebate ?? 0)}
+          </strong>
+        </span>
+        <ChevronDown
+          aria-hidden
+          className='text-muted-foreground size-4 shrink-0 transition-transform group-data-[panel-open]:rotate-180'
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>{details}</CollapsibleContent>
+    </Collapsible>
   )
 }

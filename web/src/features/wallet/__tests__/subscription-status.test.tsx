@@ -103,6 +103,8 @@ it('separates used-up subscriptions from active and expired totals', async () =>
   renderWallet({}, { amount_used: 1 }, { end_time: 1 }, { amount_total: 0 })
   expect(await screen.findByText('1 已用完')).toBeVisible()
   expect(screen.getByText('2 活跃')).toBeVisible()
+  expect(screen.queryByText('已过期')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /显示全部/ }))
   expect(screen.getAllByText('生效')).toHaveLength(2)
   expect(screen.getByText('已过期')).toBeVisible()
   expect(screen.getByText(/无限制/)).toBeVisible()
@@ -184,3 +186,54 @@ it.each([
     }
   }
 )
+
+it('filters by usable group and keeps unrestricted plans and purchase limits visible', async () => {
+  const plans = [
+    { id: 1, title: 'Alpha', allowed_groups: ['A'], max_purchase_per_user: 1 },
+    { id: 2, title: 'Beta', allowed_groups: ['B'] },
+    { id: 3, title: 'Universal', allowed_groups: [] },
+  ].map((plan) => ({
+    plan: {
+      duration_unit: 'month',
+      duration_value: 1,
+      price_amount: 9.9,
+      total_amount: 500000,
+      ...plan,
+    },
+  }))
+  const records = [
+    {
+      subscription: {
+        id: 1,
+        plan_id: 1,
+        status: 'expired',
+        end_time: 1,
+        amount_total: 1,
+        amount_used: 1,
+      },
+    },
+  ]
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/subscription/self'
+          ? { subscriptions: [], all_subscriptions: records }
+          : plans,
+    },
+  }))
+  render(
+    <I18nextProvider i18n={i18n}>
+      <SubscriptionPlansCard enhanced topupInfo={null} />
+    </I18nextProvider>
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'A' }))
+  expect(screen.queryByText('Beta')).not.toBeInTheDocument()
+  expect(screen.getByText('Universal')).toBeVisible()
+  expect(screen.getAllByText('$9.90')).toHaveLength(2)
+  expect(
+    screen.getByRole('button', { name: i18n.t('Limit Reached') })
+  ).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: '全部' }))
+  expect(screen.getByText('Beta')).toBeVisible()
+})

@@ -56,6 +56,7 @@ import type {
 import { CreemProductsSection } from './creem-products-section'
 
 interface RechargeFormCardProps {
+  enhanced?: boolean
   topupInfo: TopupInfo | null
   presetAmounts: PresetAmount[]
   selectedPreset: number | null
@@ -85,6 +86,7 @@ interface RechargeFormCardProps {
 }
 
 export function RechargeFormCard({
+  enhanced = false,
   topupInfo,
   presetAmounts,
   selectedPreset,
@@ -191,6 +193,7 @@ export function RechargeFormCard({
 
   return (
     <TitledCard
+      headerClassName={enhanced ? 'sr-only' : undefined}
       title={t('Add Funds')}
       description={t('Choose an amount and payment method')}
       icon={<WalletCards className='h-4 w-4' />}

@@ -21,7 +21,6 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { activePlugins, campaignKinds } from '@/extensions/business/registry'
-import { parseLayout } from '@/extensions/wallet/layout'
 import { WalletExtension } from '@/extensions/wallet/WalletExtension'
 import { RewardsCenter } from '@/features/rewards'
 import { useStatus } from '@/hooks/use-status'
@@ -285,16 +284,17 @@ export function Wallet(props: WalletProps) {
 
   const active = activePlugins(status?.business_plugins)
   const kinds = campaignKinds.filter((kind) => active.includes(kind))
-  const rebates =
+  const rebates = (compact = false) =>
     active.includes('rebate') &&
     topupInfo &&
     topupInfo.payment_compliance_confirmed !== false ? (
-      <WalletRebates />
+      <WalletRebates compact={compact} />
     ) : null
   const openHistory = () => setBillingDialogOpen(true)
   const funds = (onOpenBilling?: () => void) => (
     <div id='wallet-add-funds' className='scroll-mt-4'>
       <RechargeFormCard
+        enhanced={!onOpenBilling}
         topupInfo={topupInfo}
         presetAmounts={presetAmounts}
         selectedPreset={selectedPreset}
@@ -324,9 +324,9 @@ export function Wallet(props: WalletProps) {
       />
     </div>
   )
-  const subscriptions = (
+  const subscriptions = (enhanced = false) => (
     <SubscriptionPlansCard
-      enhanced={!!parseLayout(status?.wallet_layout)}
+      enhanced={enhanced}
       topupInfo={topupInfo}
       onAvailabilityChange={handleSubscriptionAvailabilityChange}
       userQuota={user?.quota}
@@ -359,18 +359,18 @@ export function Wallet(props: WalletProps) {
         <SectionPageLayout.Content>
           <WalletExtension
             config={status?.wallet_layout}
-            rebates={rebates}
+            rebates={rebates(true)}
             user={user}
             loading={userLoading}
             funds={funds()}
             available={showSubscriptionPanel}
-            subscriptions={subscriptions}
+            subscriptions={subscriptions(true)}
             referrals={referrals}
             openHistory={openHistory}
           >
             <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
               <WalletStatsCard user={user} loading={userLoading} />
-              {rebates}
+              {rebates()}
 
               <div
                 className={
@@ -380,7 +380,7 @@ export function Wallet(props: WalletProps) {
                 }
               >
                 {funds(openHistory)}
-                {subscriptions}
+                {subscriptions()}
               </div>
               {referrals}
             </div>

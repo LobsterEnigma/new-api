@@ -76,7 +76,7 @@ export default function EnhancedWallet(
   return (
     <div
       className={cn(
-        'mx-auto flex w-full max-w-5xl flex-col gap-6 [--radius:0.75rem] [--primary-foreground:white] dark:[--primary-foreground:#151515]',
+        'mx-auto flex w-full max-w-5xl flex-col gap-3 [--radius:0.75rem] [--primary-foreground:white] dark:[--primary-foreground:#151515]',
         accents[props.layout.accent]
       )}
     >
@@ -94,7 +94,7 @@ export default function EnhancedWallet(
         >
           <Horizon />
         </div>
-        <div className='relative px-6 py-6 text-[#fff9ee] sm:px-10 sm:py-8'>
+        <div className='relative px-5 py-4 text-[#fff9ee] sm:px-8 sm:py-5'>
           <div className='flex flex-wrap items-center gap-2'>
             <h2 className='text-sm font-medium tracking-wider text-[#f3d7a7]'>
               {t('Current Balance')}
@@ -128,7 +128,7 @@ export default function EnhancedWallet(
               'mt-2 leading-tight font-medium tracking-[-0.045em] break-all tabular-nums',
               balance.length > 11
                 ? 'text-2xl sm:text-4xl lg:text-5xl'
-                : 'text-[clamp(1.95rem,9.5vw,2.65rem)] sm:text-6xl'
+                : 'text-[clamp(1.95rem,9.5vw,2.65rem)] sm:text-5xl'
             )}
           >
             {props.loading ? (
@@ -137,7 +137,7 @@ export default function EnhancedWallet(
               mask(balance)
             )}
           </div>
-          <dl className='mt-8 grid max-w-sm grid-cols-2 divide-x divide-white/20 sm:mt-10'>
+          <dl className='mt-4 grid max-w-sm grid-cols-2 divide-x divide-white/20 sm:mt-5'>
             {metrics.map(([label, value], index) => (
               <div
                 key={label}
@@ -157,7 +157,7 @@ export default function EnhancedWallet(
                   )}
                   {label}
                 </dt>
-                <dd className='mt-1.5 text-xl font-medium break-all tabular-nums sm:text-2xl'>
+                <dd className='mt-1 text-lg font-medium break-all tabular-nums sm:text-xl'>
                   {props.loading ? (
                     <Skeleton className='h-6 w-20 bg-white/20' />
                   ) : (
@@ -178,7 +178,7 @@ export default function EnhancedWallet(
         <TabsList
           variant='line'
           aria-label={t('Wallet')}
-          className='h-auto w-full justify-start gap-2 overflow-x-auto border-b group-data-horizontal/tabs:h-12 sm:gap-7'
+          className='h-auto w-full justify-start gap-2 overflow-x-auto border-b group-data-horizontal/tabs:h-11 sm:gap-7'
         >
           <TabsTrigger
             className='data-active:text-primary data-active:after:bg-primary flex-none text-sm data-active:after:bottom-0 sm:text-base'

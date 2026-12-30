@@ -635,3 +635,9 @@ export function formatLocalCurrencyAmount(
 
   return formatCurrencyValue(amount, merged, meta)
 }
+
+// Subscription checkout quotes a fixed USD price even when the wallet
+// displays quota in another currency. Keep the checkout precision.
+export function formatUSDPrice(amount: number): string {
+  return `$${Number(amount || 0).toFixed(2)}`
+}
