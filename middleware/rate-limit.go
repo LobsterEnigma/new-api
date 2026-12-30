@@ -221,6 +221,12 @@ func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	)
 }
 
+// RewardDrawRateLimit allows 30 requests per minute across all campaigns for
+// one authenticated account, independent of the shared critical-action budget.
+func RewardDrawRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(30, 60, "reward-draw")
+}
+
 func DownloadRateLimit() func(c *gin.Context) {
 	return rateLimitFactory(common.DownloadRateLimitNum, common.DownloadRateLimitDuration, "DW")
 }

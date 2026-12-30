@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Crown, CalendarClock, Package } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -66,15 +66,12 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const { t } = useTranslation()
   const { currency } = useSystemConfig()
   const [paying, setPaying] = useState(false)
-  const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
-
-  useEffect(() => {
-    if (props.open && props.epayMethods && props.epayMethods.length > 0) {
-      setSelectedEpayMethod(props.epayMethods[0].type)
-    } else if (!props.open) {
-      setSelectedEpayMethod('')
-    }
-  }, [props.open, props.epayMethods])
+  const [choice, setSelectedEpayMethod] = useState('')
+  const valid = props.epayMethods?.some((method) => method.type === choice)
+  if (choice && (!props.open || !valid)) setSelectedEpayMethod('')
+  const selectedEpayMethod = valid
+    ? choice
+    : (props.epayMethods?.[0]?.type ?? '')
 
   const plan = props.plan?.plan
   if (!plan) return null
@@ -281,6 +278,18 @@ export function SubscriptionPurchaseDialog(props: Props) {
                 {t('Upgrade Group')}
               </span>
               <GroupBadge group={plan.upgrade_group} />
+            </div>
+          )}
+          {!!plan.allowed_groups?.length && (
+            <div className='flex items-start justify-between gap-3'>
+              <span className='text-muted-foreground shrink-0 text-sm'>
+                {t('Usable Groups')}
+              </span>
+              <div className='flex min-w-0 flex-wrap justify-end gap-1'>
+                {plan.allowed_groups.map((group) => (
+                  <GroupBadge key={group} group={group} />
+                ))}
+              </div>
             </div>
           )}
           <Separator />

@@ -34,6 +34,8 @@ import {
 } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { BusinessSettings } from '@/extensions/business/BusinessSettings'
+import { WalletSettings } from '@/extensions/wallet/WalletSettings'
 import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -98,7 +100,13 @@ export function TaskPlugins() {
               ])
             )}
           />
-          <div className='flex items-center gap-2'>
+          <div
+            className={
+              tab === 'wallet' || tab === 'business'
+                ? 'hidden'
+                : 'flex items-center gap-2'
+            }
+          >
             <Switch
               id='task-plugin-enabled-switch'
               checked={enabledQuery.data ?? false}
@@ -159,7 +167,7 @@ export function TaskPlugins() {
             onValueChange={setTab}
             className='flex h-full min-h-0 flex-col gap-4'
           >
-            <div className='shrink-0 border-b'>
+            <div className='shrink-0 overflow-x-auto border-b'>
               <TabsList
                 variant='line'
                 className='justify-start gap-4 group-data-horizontal/tabs:h-10'
@@ -168,8 +176,18 @@ export function TaskPlugins() {
                 <TabsTrigger value='marketplace'>
                   {t('Marketplace')}
                 </TabsTrigger>
+                <TabsTrigger value='business'>
+                  {t('Business plugins')}
+                </TabsTrigger>
+                <TabsTrigger value='wallet'>{t('Wallet')}</TabsTrigger>
               </TabsList>
             </div>
+            <TabsContent
+              value='business'
+              className='min-h-0 flex-1 overflow-y-auto'
+            >
+              <BusinessSettings />
+            </TabsContent>
             <TabsContent value='installed' className='min-h-0 flex-1'>
               <PluginsTable
                 kind={search.kind}
@@ -180,6 +198,12 @@ export function TaskPlugins() {
             </TabsContent>
             <TabsContent value='marketplace' className='min-h-0 flex-1'>
               <MarketplacePanel kind={search.kind} onKindChange={setKind} />
+            </TabsContent>
+            <TabsContent
+              value='wallet'
+              className='min-h-0 flex-1 overflow-y-auto'
+            >
+              <WalletSettings />
             </TabsContent>
           </Tabs>
         </SectionPageLayout.Content>

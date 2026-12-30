@@ -1,0 +1,186 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useQueryClient } from '@tanstack/react-query'
+import { useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
+import { useSystemOptions } from '@/features/system-settings/hooks/use-system-options'
+import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
+
+import {
+  importManifest,
+  pluginIds,
+  readRegistry,
+  type Registry,
+} from './registry'
+
+export function BusinessSettings() {
+  const { t } = useTranslation()
+  const options = useSystemOptions()
+  const update = useUpdateOption()
+  const client = useQueryClient()
+  const input = useRef<HTMLInputElement>(null)
+  const [invalid, setInvalid] = useState(false)
+  const [reading, setReading] = useState(false)
+  const items = readRegistry(
+    options.data?.data.find((item) => item.key === 'BusinessPlugins')?.value
+  )
+  if (options.isLoading) return <LoadingState />
+  if (options.isError || !items) {
+    return <ErrorState onRetry={() => void options.refetch()} />
+  }
+  const busy = reading || update.isPending || options.isFetching
+  const save = (next: Registry) => {
+    setInvalid(false)
+    update.mutate(
+      { key: 'BusinessPlugins', value: JSON.stringify(next) },
+      {
+        onSuccess: () => {
+          void client.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
+          void client.invalidateQueries({ queryKey: ['rewards'] })
+        },
+      }
+    )
+  }
+  const names = {
+    draw: t('Random draw'),
+    gift: t('Gift'),
+    rebate: t('Rebate'),
+    'subscription-enhancer': t('Subscription groups'),
+  }
+  return (
+    <div className='bg-card mx-auto max-w-2xl divide-y rounded-2xl border px-5 sm:px-7'>
+      <div className='space-y-3 py-5'>
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Import a built-in plugin manifest or install below. New plugins start disabled. Removing a plugin keeps its data.'
+          )}
+        </p>
+        <Input
+          className='hidden'
+          ref={input}
+          type='file'
+          aria-label={t('Import')}
+          accept='.json,application/json'
+          onChange={async (e) => {
+            const file = e.currentTarget.files?.[0]
+            e.currentTarget.value = ''
+            if (!file) return
+            setReading(true)
+            try {
+              const plugin =
+                file.size <= 4096 ? importManifest(await file.text()) : null
+              if (!plugin || items.some((item) => item.id === plugin.id)) {
+                setInvalid(true)
+                return
+              }
+              save([...items, { ...plugin, enabled: false }])
+            } catch {
+              setInvalid(true)
+            } finally {
+              setReading(false)
+            }
+          }}
+        />
+        <Button
+          disabled={busy}
+          variant='outline'
+          onClick={() => input.current?.click()}
+        >
+          {t('Import')} JSON
+        </Button>
+        {invalid && (
+          <p role='alert' className='text-destructive text-sm'>
+            {t(
+              'Invalid or already installed plugin. Use a version 1 JSON manifest up to 4 KiB.'
+            )}
+          </p>
+        )}
+      </div>
+      {pluginIds.map((id) => {
+        const plugin = items.find((item) => item.id === id)
+        return (
+          <div key={id} className='space-y-2 py-5'>
+            {plugin ? (
+              <>
+                <SettingsSwitchField
+                  controlId={`plugin-${id}`}
+                  label={names[id]}
+                  checked={plugin.enabled}
+                  disabled={busy}
+                  onCheckedChange={(enabled) =>
+                    save(
+                      items.map((item) =>
+                        item.id === id ? { ...item, enabled } : item
+                      )
+                    )
+                  }
+                />
+                {!plugin.enabled && (
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    disabled={busy}
+                    onClick={() => save(items.filter((item) => item.id !== id))}
+                  >
+                    {t('Uninstall')}
+                  </Button>
+                )}
+              </>
+            ) : (
+              <div className='flex items-center justify-between'>
+                <span className='text-sm font-medium'>{names[id]}</span>
+                <Button
+                  variant='outline'
+                  size='sm'
+                  disabled={busy}
+                  onClick={() =>
+                    save([...items, { id, version: 1, enabled: false }])
+                  }
+                >
+                  {t('Install')}
+                </Button>
+              </div>
+            )}
+            {id === 'rebate' && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Existing enabled rebates continue to accrue and settle when the plugin is off.'
+                )}
+              </p>
+            )}
+            {id === 'subscription-enhancer' && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Turning this off hides group settings. Existing restrictions still apply.'
+                )}
+              </p>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/extensions/rewards"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -900,6 +901,7 @@ type scriptedPollingAdaptor struct {
 	fetchErr   error
 	parse      *relaycommon.TaskInfo
 	parseErr   error
+	adjust     func() int
 }
 
 func (a *scriptedPollingAdaptor) Init(*relaycommon.RelayInfo) {}
@@ -927,6 +929,9 @@ func (a *scriptedPollingAdaptor) ParseTaskResult(*model.Task, *http.Response, []
 	return &relaycommon.TaskInfo{Status: model.TaskStatusInProgress}, nil
 }
 func (a *scriptedPollingAdaptor) AdjustBillingOnComplete(*model.Task, *relaycommon.TaskInfo) int {
+	if a.adjust != nil {
+		return a.adjust()
+	}
 	return 0
 }
 
@@ -944,6 +949,105 @@ func (a *scriptedBatchPollingAdaptor) ParseBatchResult([]*model.Task, *http.Resp
 		return nil, a.parseErr
 	}
 	return a.results, nil
+}
+
+func TestTaskRewardSpendWaitsForFinalQuota(t *testing.T) {
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &rewards.RewardCampaign{}, &rewards.RewardRevision{}, &rewards.RewardEntry{}))
+	require.NoError(t, model.DB.Save(&model.Option{Key: "BusinessPlugins", Value: `[{"id":"draw","version":1,"enabled":true},{"id":"rebate","version":1,"enabled":true},{"id":"gift","version":1,"enabled":true},{"id":"subscription-enhancer","version":1,"enabled":true}]`}).Error)
+	for _, tc := range []struct {
+		name           string
+		batch          bool
+		actual         int
+		failWrite      string
+		spend, balance int
+	}{
+		{"single", false, 200, "", 200, 1_300},
+		{"batch without finish time", true, 200, "", 200, 1_300},
+		{"same charge", false, 500, "", 500, 1_000},
+		{"no usage adjustment", true, 0, "", 500, 1_000},
+		{"funding error", false, 200, "users", 0, 1_000},
+		{"final quota error", true, 200, "tasks", 0, 1_300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			t.Cleanup(func() {
+				for _, table := range []string{"reward_entries", "reward_revisions", "reward_campaigns"} {
+					require.NoError(t, model.DB.Exec("DELETE FROM "+table).Error)
+				}
+			})
+			seedUser(t, 1, 1_000)
+			seedChannel(t, 1)
+			task := makeTask(1, 1, 500, 0, BillingSourceWallet, 0)
+			require.NoError(t, model.DB.Create(task).Error)
+			stale := *task
+			now := common.GetTimestamp()
+			campaign := rewards.RewardCampaign{Kind: rewards.RewardDraw, Enabled: true, StartAt: now - 60, EndAt: now + 60,
+				RewardTerms: rewards.RewardTerms{Title: "settled spend", Cost: 10, DrawLimit: 1,
+					Prizes:           []rewards.RewardPrize{{Name: "win", Quota: 50, BPS: 10000}},
+					RewardSpendRules: rewards.RewardSpendRules{DrawThreshold: 400, FreeThreshold: 400, FreeLimit: 1}}}
+			require.NoError(t, rewards.SaveRewardCampaign(&campaign, 1))
+			result := relaycommon.TaskInfo{Status: model.TaskStatusSuccess}
+			adaptor := &scriptedBatchPollingAdaptor{
+				scriptedPollingAdaptor: scriptedPollingAdaptor{parse: &result},
+				results:                map[string]*BatchTaskResult{task.TaskID: {TaskInfo: result}},
+			}
+			poll := func(row *model.Task) {
+				if tc.batch {
+					require.NoError(t, pollTaskBatch(t.Context(), adaptor, 1, "", "", "", []*model.Task{row}))
+				} else {
+					require.NoError(t, updateVideoSingleTask(t.Context(), adaptor, &model.Channel{Id: 1}, row.TaskID, map[string]*model.Task{row.TaskID: row}))
+				}
+			}
+			// The adaptor runs after the winning status CAS, before the refund.
+			calls := 0
+			adaptor.adjust = func() int {
+				calls++
+				require.Equal(t, 1, calls)
+				var stored model.Task
+				require.NoError(t, model.DB.First(&stored, task.ID).Error)
+				require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), stored.Status)
+				require.Equal(t, 500, stored.Quota)
+				if tc.batch {
+					require.Zero(t, stored.FinishTime)
+					// Simulate settlement in a later second without a sleep.
+					require.NoError(t, model.DB.Model(&stored).UpdateColumn("updated_at", campaign.StartAt).Error)
+				}
+				poll(&stale) // losing CAS must not publish the reservation
+				free := 0
+				_, err := rewards.DrawReward(1, campaign.ID, campaign.Version, "f68619c1-932e-4842-8086-f96785d20ad8", &free)
+				assert.EqualError(t, err, "Draw spend threshold not reached")
+				if tc.failWrite != "" {
+					require.NoError(t, model.DB.Exec("CREATE TRIGGER fail_quota BEFORE UPDATE OF quota ON "+tc.failWrite+" BEGIN SELECT RAISE(ABORT, 'quota write blocked'); END").Error)
+					t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TRIGGER IF EXISTS fail_quota").Error) })
+				}
+				return tc.actual
+			}
+			poll(task)
+			if tc.failWrite != "" {
+				require.NoError(t, model.DB.Exec("DROP TRIGGER fail_quota").Error)
+			}
+			var stored model.Task
+			require.NoError(t, model.DB.First(&stored, task.ID).Error)
+			poll(&stored) // a duplicate must not publish a failed settlement
+			// A realtime status refresh can still hold the provisional snapshot.
+			_, err := stale.UpdateWithStatus(model.TaskStatusSuccess)
+			require.NoError(t, err)
+			require.NoError(t, model.DB.First(&stored, task.ID).Error)
+			require.Equal(t, 1, calls)
+			if tc.batch {
+				assert.Equal(t, campaign.StartAt, stored.UpdatedAt)
+			}
+			if tc.failWrite != "" {
+				assert.Equal(t, 500, stored.Quota)
+			}
+			views, history, err := rewards.PersonalRewards(1)
+			require.NoError(t, err)
+			require.Len(t, views, 1)
+			assert.Empty(t, history)
+			assert.Equal(t, tc.spend, views[0].Spend)
+			assert.Equal(t, tc.balance, getUserQuota(t, 1))
+		})
+	}
 }
 
 func TestUpdateVideoSingleTaskPollClassification(t *testing.T) {

@@ -381,6 +381,11 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if len(extensionModels) > 0 {
+		if err := DB.AutoMigrate(extensionModels...); err != nil {
+			return err
+		}
+	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}
@@ -531,6 +536,8 @@ func ensureSubscriptionPlanTableSQLite() error {
 ` + "`max_purchase_per_user`" + ` integer DEFAULT 0,
 ` + "`upgrade_group`" + ` varchar(64) DEFAULT '',
 ` + "`downgrade_group`" + ` varchar(64) DEFAULT '',
+` + "`allowed_groups`" + ` text,
+` + "`purchase_groups`" + ` text,
 ` + "`total_amount`" + ` bigint NOT NULL DEFAULT 0,
 ` + "`quota_reset_period`" + ` varchar(16) DEFAULT 'never',
 ` + "`quota_reset_custom_seconds`" + ` bigint DEFAULT 0,
@@ -568,6 +575,8 @@ PRIMARY KEY (` + "`id`" + `)
 		{Name: "max_purchase_per_user", DDL: "`max_purchase_per_user` integer DEFAULT 0"},
 		{Name: "upgrade_group", DDL: "`upgrade_group` varchar(64) DEFAULT ''"},
 		{Name: "downgrade_group", DDL: "`downgrade_group` varchar(64) DEFAULT ''"},
+		{Name: "allowed_groups", DDL: "`allowed_groups` text"},
+		{Name: "purchase_groups", DDL: "`purchase_groups` text"},
 		{Name: "total_amount", DDL: "`total_amount` bigint NOT NULL DEFAULT 0"},
 		{Name: "quota_reset_period", DDL: "`quota_reset_period` varchar(16) DEFAULT 'never'"},
 		{Name: "quota_reset_custom_seconds", DDL: "`quota_reset_custom_seconds` bigint DEFAULT 0"},

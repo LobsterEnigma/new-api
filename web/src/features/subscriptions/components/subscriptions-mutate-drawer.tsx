@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { CalendarClock, CreditCard, RefreshCw, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { useForm, type Resolver } from 'react-hook-form'
+import { useForm, useWatch, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -31,6 +31,7 @@ import {
   sideDrawerHeaderClassName,
   sideDrawerSwitchItemClassName,
 } from '@/components/drawer-layout'
+import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import {
@@ -62,7 +63,9 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { activePlugins } from '@/extensions/business/registry'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
+import { useStatus } from '@/hooks/use-status'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -96,6 +99,9 @@ export function SubscriptionsMutateDrawer({
   currentRow,
 }: Props) {
   const { t } = useTranslation()
+  const groupsEnabled = activePlugins(
+    useStatus().status?.business_plugins
+  ).includes('subscription-enhancer')
   const isEdit = !!currentRow?.plan?.id
   const { triggerRefresh } = useSubscriptions()
   const { meta: currencyMeta } = getCurrencyDisplay()
@@ -150,11 +156,10 @@ export function SubscriptionsMutateDrawer({
     }
   }, [open, currentRow, form])
 
-  const durationUnit = form.watch('duration_unit')
-  const resetPeriod = form.watch('quota_reset_period')
-  // Gate "+ Create on Pancake" on the same checks the mint handler runs.
-  const watchedTitle = form.watch('title')
-  const watchedPrice = form.watch('price_amount')
+  const [durationUnit, resetPeriod, watchedTitle, watchedPrice] = useWatch({
+    control: form.control,
+    name: ['duration_unit', 'quota_reset_period', 'title', 'price_amount'],
+  })
   const pancakeCreateReady =
     typeof watchedTitle === 'string' &&
     watchedTitle.trim().length > 0 &&
@@ -164,6 +169,10 @@ export function SubscriptionsMutateDrawer({
     setIsSubmitting(true)
     try {
       const payload = formValuesToPlanPayload(values)
+      if (!groupsEnabled) {
+        delete payload.plan.allowed_groups
+        delete payload.plan.purchase_groups
+      }
       if (isEdit && currentRow?.plan?.id) {
         const res = await updatePlan(currentRow.plan.id, payload)
         if (res.success) {
@@ -494,6 +503,63 @@ export function SubscriptionsMutateDrawer({
                 />
               </div>
 
+              {groupsEnabled && (
+                <>
+                  <FormField
+                    control={form.control}
+                    name='allowed_groups'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Usable Groups')}</FormLabel>
+                        <FormControl>
+                          <MultiSelect
+                            options={groupOptions.map((g) => ({
+                              value: g,
+                              label: g,
+                            }))}
+                            selected={field.value}
+                            onChange={field.onChange}
+                            placeholder={t('Usable in all groups')}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Only requests in these groups can use this plan’s quota. Changes apply to new purchases only.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='purchase_groups'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Purchase Groups')}</FormLabel>
+                        <FormControl>
+                          <MultiSelect
+                            options={groupOptions.map((g) => ({
+                              value: g,
+                              label: g,
+                            }))}
+                            selected={field.value}
+                            onChange={field.onChange}
+                            placeholder={t('Purchasable by all groups')}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Only users in these groups can see and purchase this plan.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </>
+              )}
               <FormField
                 control={form.control}
                 name='sort_order'

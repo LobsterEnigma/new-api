@@ -20,6 +20,10 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { activePlugins, campaignKinds } from '@/extensions/business/registry'
+import { parseLayout } from '@/extensions/wallet/layout'
+import { WalletExtension } from '@/extensions/wallet/WalletExtension'
+import { RewardsCenter } from '@/features/rewards'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
@@ -32,6 +36,7 @@ import { TransferDialog } from './components/dialogs/transfer-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
+import { WalletRebates } from './components/WalletRebates'
 import { DEFAULT_DISCOUNT_RATE, PAYMENT_TYPES } from './constants'
 import {
   useTopupInfo,
@@ -278,72 +283,108 @@ export function Wallet(props: WalletProps) {
     []
   )
 
+  const active = activePlugins(status?.business_plugins)
+  const kinds = campaignKinds.filter((kind) => active.includes(kind))
+  const rebates =
+    active.includes('rebate') &&
+    topupInfo &&
+    topupInfo.payment_compliance_confirmed !== false ? (
+      <WalletRebates />
+    ) : null
+  const openHistory = () => setBillingDialogOpen(true)
+  const funds = (onOpenBilling?: () => void) => (
+    <div id='wallet-add-funds' className='scroll-mt-4'>
+      <RechargeFormCard
+        topupInfo={topupInfo}
+        presetAmounts={presetAmounts}
+        selectedPreset={selectedPreset}
+        onSelectPreset={handleSelectPreset}
+        topupAmount={topupAmount}
+        onTopupAmountChange={handleTopupAmountChange}
+        paymentAmount={paymentAmount}
+        calculating={calculating}
+        onPaymentMethodSelect={handlePaymentMethodSelect}
+        paymentLoading={paymentLoading}
+        redemptionCode={redemptionCode}
+        onRedemptionCodeChange={setRedemptionCode}
+        onRedeem={handleRedeem}
+        redeeming={redeeming}
+        topupLink={topupInfo?.topup_link}
+        loading={topupLoading}
+        priceRatio={(status?.price as number) || 1}
+        usdExchangeRate={effectiveUsdExchangeRate}
+        onOpenBilling={onOpenBilling}
+        creemProducts={topupInfo?.creem_products}
+        enableCreemTopup={topupInfo?.enable_creem_topup}
+        onCreemProductSelect={handleCreemProductSelect}
+        enableWaffoTopup={topupInfo?.enable_waffo_topup}
+        waffoPayMethods={topupInfo?.waffo_pay_methods}
+        onWaffoMethodSelect={handleWaffoMethodSelect}
+        enableWaffoPancakeTopup={topupInfo?.enable_waffo_pancake_topup}
+      />
+    </div>
+  )
+  const subscriptions = (
+    <SubscriptionPlansCard
+      enhanced={!!parseLayout(status?.wallet_layout)}
+      topupInfo={topupInfo}
+      onAvailabilityChange={handleSubscriptionAvailabilityChange}
+      userQuota={user?.quota}
+      onPurchaseSuccess={fetchUser}
+    />
+  )
+  const referrals = (
+    <AffiliateRewardsCard
+      user={user}
+      affiliateLink={affiliateLink}
+      onTransfer={() => setTransferDialogOpen(true)}
+      complianceConfirmed={topupInfo?.payment_compliance_confirmed !== false}
+      loading={affiliateLoading}
+    />
+  )
+
   return (
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
-        <SectionPageLayout.Content>
-          <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
-            <WalletStatsCard user={user} loading={userLoading} />
-
-            <div
-              className={
-                showSubscriptionPanel
-                  ? 'grid gap-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] xl:items-start'
-                  : 'grid gap-4'
-              }
-            >
-              <div id='wallet-add-funds' className='scroll-mt-4'>
-                <RechargeFormCard
-                  topupInfo={topupInfo}
-                  presetAmounts={presetAmounts}
-                  selectedPreset={selectedPreset}
-                  onSelectPreset={handleSelectPreset}
-                  topupAmount={topupAmount}
-                  onTopupAmountChange={handleTopupAmountChange}
-                  paymentAmount={paymentAmount}
-                  calculating={calculating}
-                  onPaymentMethodSelect={handlePaymentMethodSelect}
-                  paymentLoading={paymentLoading}
-                  redemptionCode={redemptionCode}
-                  onRedemptionCodeChange={setRedemptionCode}
-                  onRedeem={handleRedeem}
-                  redeeming={redeeming}
-                  topupLink={topupInfo?.topup_link}
-                  loading={topupLoading}
-                  priceRatio={(status?.price as number) || 1}
-                  usdExchangeRate={effectiveUsdExchangeRate}
-                  onOpenBilling={() => setBillingDialogOpen(true)}
-                  creemProducts={topupInfo?.creem_products}
-                  enableCreemTopup={topupInfo?.enable_creem_topup}
-                  onCreemProductSelect={handleCreemProductSelect}
-                  enableWaffoTopup={topupInfo?.enable_waffo_topup}
-                  waffoPayMethods={topupInfo?.waffo_pay_methods}
-                  onWaffoMethodSelect={handleWaffoMethodSelect}
-                  enableWaffoPancakeTopup={
-                    topupInfo?.enable_waffo_pancake_topup
-                  }
-                />
-              </div>
-
-              <SubscriptionPlansCard
-                topupInfo={topupInfo}
-                onAvailabilityChange={handleSubscriptionAvailabilityChange}
-                userQuota={user?.quota}
-                onPurchaseSuccess={fetchUser}
-              />
-            </div>
-
-            <AffiliateRewardsCard
-              user={user}
-              affiliateLink={affiliateLink}
-              onTransfer={() => setTransferDialogOpen(true)}
-              complianceConfirmed={
-                topupInfo?.payment_compliance_confirmed !== false
-              }
-              loading={affiliateLoading}
+        {!!kinds.length && (
+          <SectionPageLayout.Actions>
+            <RewardsCenter
+              key={kinds.join()}
+              kinds={kinds}
+              onRefresh={fetchUser}
             />
-          </div>
+          </SectionPageLayout.Actions>
+        )}
+        <SectionPageLayout.Content>
+          <WalletExtension
+            config={status?.wallet_layout}
+            rebates={rebates}
+            user={user}
+            loading={userLoading}
+            funds={funds()}
+            available={showSubscriptionPanel}
+            subscriptions={subscriptions}
+            referrals={referrals}
+            openHistory={openHistory}
+          >
+            <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
+              <WalletStatsCard user={user} loading={userLoading} />
+              {rebates}
+
+              <div
+                className={
+                  showSubscriptionPanel
+                    ? 'grid gap-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] xl:items-start'
+                    : 'grid gap-4'
+                }
+              >
+                {funds(openHistory)}
+                {subscriptions}
+              </div>
+              {referrals}
+            </div>
+          </WalletExtension>
         </SectionPageLayout.Content>
       </SectionPageLayout>
 

@@ -181,6 +181,8 @@ func SetApiRouter(router *gin.Engine) {
 			}
 		}
 
+		registerBusinessExtensions(apiRouter)
+
 		// Subscription billing (plans, purchase, admin management)
 		subscriptionRoute := apiRouter.Group("/subscription")
 		subscriptionRoute.Use(middleware.UserAuth())

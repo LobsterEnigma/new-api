@@ -67,7 +67,14 @@ interface SubscriptionPlansCardProps {
   topupInfo: TopupInfo | null
   onAvailabilityChange?: (available: boolean) => void
   userQuota?: number
+  enhanced?: boolean
   onPurchaseSuccess?: () => void | Promise<void>
+}
+
+const SECONDS_PER_DAY = 86400
+
+function isUsedUp(sub: UserSubscriptionRecord['subscription']) {
+  return sub.amount_total > 0 && sub.amount_used >= sub.amount_total
 }
 
 function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
@@ -98,14 +105,15 @@ export function SubscriptionPlansCard({
   topupInfo,
   onAvailabilityChange,
   userQuota,
+  enhanced = false,
   onPurchaseSuccess,
 }: SubscriptionPlansCardProps) {
   const { t } = useTranslation()
 
   const [plans, setPlans] = useState<PlanRecord[]>([])
-  const [activeSubscriptions, setActiveSubscriptions] = useState<
-    UserSubscriptionRecord[]
-  >([])
+  const [eligible, setEligible] = useState<UserSubscriptionRecord[]>([])
+  const [now, setNow] = useState(0)
+  const [billingEndsAt, setBillingEndsAt] = useState(0)
   const [allSubscriptions, setAllSubscriptions] = useState<
     UserSubscriptionRecord[]
   >([])
@@ -145,7 +153,15 @@ export function SubscriptionPlansCard({
         setBillingPreference(
           res.data.billing_preference || 'subscription_first'
         )
-        setActiveSubscriptions(res.data.subscriptions || [])
+        setEligible(res.data.subscriptions || [])
+        setNow(Date.now() / 1000)
+        // Server eligibility includes exhausted plans that can reset.
+        setBillingEndsAt(
+          (res.data.subscriptions || []).reduce(
+            (end, { subscription }) => Math.max(end, subscription.end_time),
+            0
+          )
+        )
         setAllSubscriptions(res.data.all_subscriptions || [])
       }
     } catch (error) {
@@ -190,10 +206,41 @@ export function SubscriptionPlansCard({
     }
   }
 
+  const isCurrent = ({ subscription }: UserSubscriptionRecord) =>
+    subscription?.status === 'active' && subscription.end_time > now
+  const activeSubscriptions = enhanced
+    ? allSubscriptions.filter(isCurrent)
+    : eligible
+  const disablePref = enhanced ? billingEndsAt <= now : !eligible.length
+  const getRemainingDays = ({ subscription }: UserSubscriptionRecord) =>
+    Math.ceil((subscription.end_time - now) / SECONDS_PER_DAY)
+  const nextChange = activeSubscriptions.reduce(
+    (next, sub) => {
+      // With one day left the next change is expiry, not an immediate tick.
+      const boundary =
+        sub.subscription.end_time -
+        (getRemainingDays(sub) - 1) * SECONDS_PER_DAY
+      return Math.min(next, boundary)
+    },
+    disablePref ? Infinity : billingEndsAt
+  )
+  useEffect(() => {
+    if (!enhanced || !Number.isFinite(nextChange)) return
+    const delay = Math.round((nextChange - now) * 1000)
+    const timer = setTimeout(
+      () => setNow(Date.now() / 1000),
+      Math.min(2147483647, Math.max(1, delay))
+    )
+    return () => clearTimeout(timer)
+  }, [enhanced, nextChange, now])
+
+  const usedUpCount = activeSubscriptions.filter(({ subscription }) =>
+    isUsedUp(subscription)
+  ).length
+  const availableCount = activeSubscriptions.length - usedUpCount
   const hasActive = activeSubscriptions.length > 0
   const hasAny = allSubscriptions.length > 0
   const isAvailable = loading || plans.length > 0 || hasAny
-  const disablePref = !hasActive
   const isSubPref =
     billingPreference === 'subscription_first' ||
     billingPreference === 'subscription_only'
@@ -221,13 +268,6 @@ export function SubscriptionPlansCard({
     }
     return map
   }, [plans])
-
-  const getRemainingDays = (sub: UserSubscriptionRecord) => {
-    const endTime = sub?.subscription?.end_time || 0
-    if (!endTime) return 0
-    const now = Date.now() / 1000
-    return Math.max(0, Math.ceil((endTime - now) / 86400))
-  }
 
   const getUsagePercent = (sub: UserSubscriptionRecord) => {
     const total = Number(sub?.subscription?.amount_total || 0)
@@ -276,21 +316,55 @@ export function SubscriptionPlansCard({
                 {t('My Subscriptions')}
               </span>
               <span className='flex items-center gap-1.5 text-xs font-medium'>
-                <span
-                  className={cn(
-                    'size-1.5 shrink-0 rounded-full',
-                    hasActive ? dotColorMap.success : dotColorMap.neutral
-                  )}
-                  aria-hidden='true'
-                />
-                {hasActive ? (
-                  <span className={cn(textColorMap.success)}>
-                    {activeSubscriptions.length} {t('active')}
-                  </span>
+                {enhanced ? (
+                  <>
+                    {availableCount > 0 && (
+                      <StatusBadge
+                        label={`${availableCount} ${t('active')}`}
+                        variant='success'
+                        type='text'
+                        showDot
+                        copyable={false}
+                      />
+                    )}
+                    {usedUpCount > 0 && (
+                      <StatusBadge
+                        label={`${usedUpCount} ${t('Used up')}`}
+                        variant='warning'
+                        type='text'
+                        showDot
+                        copyable={false}
+                      />
+                    )}
+                    {!hasActive && (
+                      <StatusBadge
+                        label={t('No Active')}
+                        variant='neutral'
+                        type='text'
+                        showDot
+                        copyable={false}
+                      />
+                    )}
+                  </>
                 ) : (
-                  <span className='text-muted-foreground'>
-                    {t('No Active')}
-                  </span>
+                  <>
+                    <span
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        hasActive ? dotColorMap.success : dotColorMap.neutral
+                      )}
+                      aria-hidden='true'
+                    />
+                    {hasActive ? (
+                      <span className={cn(textColorMap.success)}>
+                        {activeSubscriptions.length} {t('active')}
+                      </span>
+                    ) : (
+                      <span className='text-muted-foreground'>
+                        {t('No Active')}
+                      </span>
+                    )}
+                  </>
                 )}
                 {allSubscriptions.length > activeSubscriptions.length && (
                   <>
@@ -370,6 +444,7 @@ export function SubscriptionPlansCard({
                 variant='ghost'
                 size='icon'
                 className='h-8 w-8'
+                aria-label={t('Refresh')}
                 onClick={handleRefresh}
                 disabled={refreshing}
               >
@@ -406,13 +481,9 @@ export function SubscriptionPlansCard({
                     totalAmount > 0 ? Math.max(0, totalAmount - usedAmount) : 0
                   const planTitle =
                     planTitleMap.get(subscription?.plan_id) || ''
-                  const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
-                  const now = Date.now() / 1000
-                  const isExpired = (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
-                  const isActive =
-                    subscription?.status === 'active' && !isExpired
+                  const isActive = isCurrent(sub)
                   const nextResetTime = subscription?.next_reset_time ?? 0
                   let statusBadge = (
                     <StatusBadge
@@ -422,10 +493,11 @@ export function SubscriptionPlansCard({
                     />
                   )
                   if (isActive) {
+                    const usedUp = enhanced && isUsedUp(subscription)
                     statusBadge = (
                       <StatusBadge
-                        label={t('Active')}
-                        variant='success'
+                        label={usedUp ? t('Used up') : t('Active')}
+                        variant={usedUp ? 'warning' : 'success'}
                         copyable={false}
                       />
                     )
@@ -463,7 +535,7 @@ export function SubscriptionPlansCard({
                         {isActive && (
                           <span className='text-muted-foreground'>
                             {t('{{count}} days remaining', {
-                              count: remainDays,
+                              count: getRemainingDays(sub),
                             })}
                           </span>
                         )}
@@ -478,6 +550,12 @@ export function SubscriptionPlansCard({
                         <div className='text-muted-foreground mt-1'>
                           {t('Next reset')}:{' '}
                           {new Date(nextResetTime * 1000).toLocaleString()}
+                        </div>
+                      )}
+                      {!!subscription?.allowed_groups?.length && (
+                        <div className='text-muted-foreground mt-1 break-words'>
+                          {t('Usable Groups')}:{' '}
+                          {subscription.allowed_groups.join(', ')}
                         </div>
                       )}
                       <div className='text-muted-foreground mt-1'>
@@ -505,9 +583,13 @@ export function SubscriptionPlansCard({
                           </span>
                         )}
                       </div>
-                      {totalAmount > 0 && isActive && (
-                        <Progress value={usagePercent} className='mt-2 h-1.5' />
-                      )}
+                      {(enhanced ? remainAmount : totalAmount) > 0 &&
+                        isActive && (
+                          <Progress
+                            value={usagePercent}
+                            className='mt-2 h-1.5'
+                          />
+                        )}
                     </div>
                   )
                 })}
@@ -546,6 +628,9 @@ export function SubscriptionPlansCard({
                 limit > 0 ? `${t('Purchase Limit')}: ${limit}` : null,
                 plan.upgrade_group
                   ? `${t('Upgrade Group')}: ${plan.upgrade_group}`
+                  : null,
+                plan.allowed_groups?.length
+                  ? `${t('Usable Groups')}: ${plan.allowed_groups.join(', ')}`
                   : null,
               ].filter(Boolean) as string[]
 

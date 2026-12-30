@@ -24,6 +24,8 @@ import { BadgeCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
+import { activePlugins } from '@/extensions/business/registry'
+import { useStatus } from '@/hooks/use-status'
 import { formatQuota } from '@/lib/format'
 
 import { formatDuration, formatResetPeriod } from '../lib'
@@ -32,9 +34,12 @@ import { DataTableRowActions } from './data-table-row-actions'
 
 export function useSubscriptionsColumns(): ColumnDef<PlanRecord>[] {
   const { t } = useTranslation()
+  const groupsEnabled = activePlugins(
+    useStatus().status?.business_plugins
+  ).includes('subscription-enhancer')
 
-  return useMemo(
-    (): ColumnDef<PlanRecord>[] => [
+  return useMemo((): ColumnDef<PlanRecord>[] => {
+    const columns: ColumnDef<PlanRecord>[] = [
       {
         accessorFn: (row) => row.plan.id,
         id: 'id',
@@ -194,12 +199,35 @@ export function useSubscriptionsColumns(): ColumnDef<PlanRecord>[] {
         size: 120,
       },
       {
+        id: 'allowed_groups',
+        header: t('Usable Groups'),
+        meta: { mobileHidden: true },
+        cell: ({ row }) => {
+          const groups = row.original.plan.allowed_groups ?? []
+          if (groups.length === 0) {
+            return (
+              <span className='text-muted-foreground'>{t('All Groups')}</span>
+            )
+          }
+          return (
+            <BadgeCell>
+              {groups.map((group) => (
+                <GroupBadge key={group} group={group} />
+              ))}
+            </BadgeCell>
+          )
+        },
+        size: 160,
+      },
+      {
         id: 'actions',
         header: () => t('Actions'),
         cell: ({ row }) => <DataTableRowActions row={row} />,
         meta: { pinned: 'right' as const },
       },
-    ],
-    [t]
-  )
+    ]
+    return groupsEnabled
+      ? columns
+      : columns.filter((column) => column.id !== 'allowed_groups')
+  }, [t, groupsEnabled])
 }

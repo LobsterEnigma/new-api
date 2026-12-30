@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -39,8 +41,20 @@ func GetSubscriptionPlans(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	var userGroup string
+	if slices.ContainsFunc(plans, func(plan model.SubscriptionPlan) bool { return len(plan.PurchaseGroups) > 0 }) {
+		var err error
+		userGroup, err = model.GetUserGroup(c.GetInt("id"), false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
 	result := make([]SubscriptionPlanDTO, 0, len(plans))
 	for _, p := range plans {
+		if !p.PurchaseGroups.Allows(userGroup) {
+			continue
+		}
 		p.NormalizeDefaults()
 		result = append(result, SubscriptionPlanDTO{
 			Plan: p,
@@ -137,6 +151,18 @@ type AdminUpsertSubscriptionPlanRequest struct {
 	Plan model.SubscriptionPlan `json:"plan"`
 }
 
+func normalizeSubscriptionPlanGroups(plan *model.SubscriptionPlan) error {
+	plan.AllowedGroups = plan.AllowedGroups.Normalize()
+	plan.PurchaseGroups = plan.PurchaseGroups.Normalize()
+	known := ratio_setting.GetGroupRatioCopy()
+	for _, group := range slices.Concat(plan.AllowedGroups, plan.PurchaseGroups) {
+		if _, ok := known[group]; !ok {
+			return common.NewMessage("Group {{group}} does not exist", map[string]any{"group": group})
+		}
+	}
+	return nil
+}
+
 func AdminCreateSubscriptionPlan(c *gin.Context) {
 	if !requirePaymentCompliance(c) {
 		return
@@ -198,12 +224,23 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 			return
 		}
 	}
+	if err := normalizeSubscriptionPlanGroups(&req.Plan); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
 		return
 	}
-	err := model.DB.Create(&req.Plan).Error
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if req.Plan.AllowedGroups != nil || req.Plan.PurchaseGroups != nil {
+			if err := model.RequireBusinessPlugin(tx, business.Subscription); err != nil {
+				return err
+			}
+		}
+		return tx.Create(&req.Plan).Error
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -272,6 +309,10 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 			return
 		}
 	}
+	if err := normalizeSubscriptionPlanGroups(&req.Plan); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	req.Plan.QuotaResetPeriod = model.NormalizeResetPeriod(req.Plan.QuotaResetPeriod)
 	if req.Plan.QuotaResetPeriod == model.SubscriptionResetCustom && req.Plan.QuotaResetCustomSeconds <= 0 {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
@@ -279,6 +320,11 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 	}
 
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if req.Plan.AllowedGroups != nil || req.Plan.PurchaseGroups != nil {
+			if err := model.RequireBusinessPlugin(tx, business.Subscription); err != nil {
+				return err
+			}
+		}
 		// update plan (allow zero values updates with map)
 		updateMap := map[string]any{
 			"title":                      req.Plan.Title,
@@ -306,6 +352,13 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 		}
 		if req.Plan.AllowWalletOverflow != nil {
 			updateMap["allow_wallet_overflow"] = *req.Plan.AllowWalletOverflow
+		}
+		// A client that omits the lists must not lift the restriction.
+		if req.Plan.AllowedGroups != nil {
+			updateMap["allowed_groups"] = req.Plan.AllowedGroups
+		}
+		if req.Plan.PurchaseGroups != nil {
+			updateMap["purchase_groups"] = req.Plan.PurchaseGroups
 		}
 		if err := tx.Model(&model.SubscriptionPlan{}).Where("id = ?", id).Updates(updateMap).Error; err != nil {
 			return err
