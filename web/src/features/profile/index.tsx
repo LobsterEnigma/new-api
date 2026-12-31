@@ -21,6 +21,8 @@ import {
   CardStaggerContainer,
   CardStaggerItem,
 } from '@/components/page-transition'
+import { ProfileStudio } from '@/extensions/business/ProfileStudio'
+import { activePlugins } from '@/extensions/business/registry'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -32,6 +34,14 @@ import { SidebarModulesCard } from './components/sidebar-modules-card'
 import { useProfile } from './hooks'
 
 export function Profile() {
+  const { status } = useStatus()
+  if (activePlugins(status?.business_plugins).includes('profile-ui')) {
+    return <ProfileStudio />
+  }
+  return <DefaultProfile />
+}
+
+function DefaultProfile() {
   const { profile, loading, refreshProfile } = useProfile()
   const { status } = useStatus()
   const permissions = useAuthStore((s) => s.auth.user?.permissions)

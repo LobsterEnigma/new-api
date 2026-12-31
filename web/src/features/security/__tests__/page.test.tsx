@@ -111,11 +111,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderPage(path = '/security') {
+async function renderPage(path = '/security', businessPlugins: string[] = []) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
+    business_plugins: businessPlugins,
     checkin_enabled: false,
     wechat_login: true,
     github_oauth: true,
@@ -245,6 +246,7 @@ describe('security page migration', () => {
 
   it('Profile retains preferences and no longer mounts security controls or requests', async () => {
     await renderPage('/profile')
+    expect(await screen.findByRole('heading', { name: 'Alice' })).toBeVisible()
     await waitFor(() =>
       expect(
         screen.getByRole('button', { name: 'Save Settings' })
@@ -260,6 +262,26 @@ describe('security page migration', () => {
     expect(api.get).not.toHaveBeenCalledWith('/api/user/passkey')
     expect(api.get).not.toHaveBeenCalledWith('/api/user/2fa/status')
     expect(api.get).not.toHaveBeenCalledWith('/api/user/sessions')
+  })
+
+  it('uses the redesigned profile only while the profile plugin is enabled', async () => {
+    await renderPage('/profile', ['profile-ui'])
+    expect(
+      await screen.findByRole('heading', { name: 'Personal profile' })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('region', { name: 'Account overview' })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', { name: 'Alice', level: 2 })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('heading', { name: 'Alice', level: 1 })
+    ).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: 'Notifications' }))
+    expect(
+      await screen.findByRole('button', { name: 'Save Settings' })
+    ).toBeVisible()
   })
 
   it('a failed profile load offers retry before exposing account actions', async () => {
