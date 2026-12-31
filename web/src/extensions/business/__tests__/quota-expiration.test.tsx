@@ -1,0 +1,160 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+
+import { BusinessSettings } from '../BusinessSettings'
+
+const endpoint = '/api/user/quota-expiration'
+
+function renderPlugin(enabled: boolean) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  let registry = JSON.stringify([
+    { id: 'quota-expiration', version: 1, enabled },
+  ])
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/option/') {
+      return {
+        data: {
+          success: true,
+          data: [{ key: 'BusinessPlugins', value: registry }],
+        },
+      }
+    }
+    if (url === endpoint) {
+      return {
+        data: {
+          success: true,
+          data: {
+            default_days: 30,
+            overrides: [{ user_id: 5, username: 'alice', days: 14 }],
+          },
+        },
+      }
+    }
+    if (url.startsWith('/api/user/search?')) {
+      return {
+        data: {
+          success: true,
+          data: { items: [{ id: 18, username: 'bob' }] },
+        },
+      }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+  const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
+    if (url === '/api/option/') {
+      registry = (body as { value: string }).value
+      return { data: { success: true } }
+    }
+    if (url === endpoint) {
+      return {
+        data: {
+          success: true,
+          data: {
+            default_days: 60,
+            overrides: [{ user_id: 18, username: 'bob', days: 0 }],
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected PUT ${url}`)
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <BusinessSettings />
+    </QueryClientProvider>
+  )
+  return { get, put, user: userEvent.setup() }
+}
+
+it('loads expiration rules only while the plugin is enabled', async () => {
+  const { get, user } = renderPlugin(false)
+  const toggle = await screen.findByRole('switch', {
+    name: 'Top-up quota expiration',
+  })
+  expect(toggle).not.toBeChecked()
+  expect(get).not.toHaveBeenCalledWith(endpoint)
+  expect(
+    screen.queryByLabelText('Default validity (days)')
+  ).not.toBeInTheDocument()
+
+  await user.click(toggle)
+
+  expect(await screen.findByLabelText('Default validity (days)')).toHaveValue(
+    30
+  )
+  expect(get).toHaveBeenCalledWith(endpoint)
+})
+
+it('saves a global period and a user exemption after removing another exception', async () => {
+  const { get, put, user } = renderPlugin(true)
+  const defaultDays = await screen.findByLabelText('Default validity (days)')
+  expect(screen.getByLabelText('Validity (days)')).toHaveValue(14)
+  await user.clear(defaultDays)
+  await user.type(defaultDays, '60')
+  await user.click(
+    screen.getByRole('button', { name: 'Remove exception for alice' })
+  )
+
+  const userPicker = screen.getByRole('combobox', {
+    name: 'Add a user exception',
+  })
+  await user.type(userPicker, 'bob')
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      expect.stringContaining('/api/user/search?keyword=bob')
+    )
+  )
+  await user.click(await screen.findByRole('option', { name: 'bob #18' }))
+  expect(screen.getByLabelText('Validity (days)')).toHaveValue(60)
+  const override = screen.getByLabelText('Validity (days)')
+  await user.clear(override)
+  await user.type(override, '0')
+
+  const save = screen.getByRole('button', { name: 'Save changes' })
+  await user.click(save)
+
+  await waitFor(() => expect(save).toBeDisabled())
+  expect(put).toHaveBeenCalledWith(endpoint, {
+    default_days: 60,
+    overrides: [{ user_id: 18, days: 0 }],
+  })
+  expect(screen.getByLabelText('Validity (days)')).toHaveValue(0)
+})
+
+it('rejects out-of-range expiration days before saving', async () => {
+  const { put, user } = renderPlugin(true)
+  const defaultDays = await screen.findByLabelText('Default validity (days)')
+  await user.clear(defaultDays)
+  await user.type(defaultDays, '36501')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+  expect(
+    await screen.findByText('Enter a whole number from 0 to 36,500.')
+  ).toBeVisible()
+  expect(defaultDays).toHaveAttribute('aria-invalid', 'true')
+  expect(put).not.toHaveBeenCalled()
+})

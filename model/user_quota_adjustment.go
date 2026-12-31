@@ -34,6 +34,7 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 	}
 
 	var adjustment UserQuotaAdjustment
+	var expired int64
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var user User
 		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
@@ -41,6 +42,15 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 		}
 		if operatorRole != common.RoleRootUser && operatorRole <= user.Role {
 			return ErrUserQuotaPermission
+		}
+		now := common.GetTimestamp()
+		if user.WalletQuotaExpiryTracked {
+			var err error
+			expired, err = expireUserWalletQuotaTx(tx, userID, now)
+			if err != nil {
+				return err
+			}
+			user.Quota -= int(expired)
 		}
 		if user.Quota > common.MaxWalletQuota || user.Quota < -common.MaxWalletQuota {
 			return ErrWalletQuotaLimitExceeded
@@ -59,6 +69,11 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 		// An unchanged override is a successful operation, including on MySQL
 		// configurations that count only changed rows in RowsAffected.
 		if after != user.Quota {
+			if after < user.Quota && user.WalletQuotaExpiryTracked {
+				if err := consumeWalletQuotaLotsTx(tx, userID, int64(user.Quota)-int64(after), "", now); err != nil {
+					return err
+				}
+			}
 			result := tx.Model(&User{}).Where("id = ?", userID).Update("quota", after)
 			if result.Error != nil {
 				return result.Error
@@ -76,7 +91,7 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 
 	// Apply only the committed difference, preserving outstanding reservations.
 	// Both balances are bounded above, so their difference fits in int64.
-	delta := int64(adjustment.After) - int64(adjustment.Before)
+	delta := int64(adjustment.After) - int64(adjustment.Before) - expired
 	if delta != 0 {
 		if err := cacheIncrUserQuota(userID, delta); err != nil {
 			common.SysError(common.LogText("failed to sync manual quota adjustment for user %d: %s", userID, err))

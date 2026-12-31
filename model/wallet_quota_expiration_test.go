@@ -1,0 +1,184 @@
+package model
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+func enableWalletQuotaExpiryForTest(t *testing.T, enabled bool) {
+	t.Helper()
+	previous := common.OptionMap
+	common.OptionMapRWMutex.Lock()
+	raw, err := common.Marshal(business.Registry{{ID: business.QuotaExpiration, Version: 1, Enabled: enabled}})
+	require.NoError(t, err)
+	common.OptionMap = map[string]string{business.OptionKey: string(raw)}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+}
+
+func seedWalletQuotaExpiryTopUp(t *testing.T, userID, quota int, completed int64) TopUp {
+	t.Helper()
+	order := TopUp{UserId: userID, TradeNo: "expiry-" + common.GetRandomString(12), Status: common.TopUpStatusSuccess, CompleteTime: completed}
+	require.NoError(t, DB.Create(&order).Error)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return creditPaidTopUpQuota(tx, &order, quota, nil)
+	}))
+	return order
+}
+
+func TestWalletQuotaExpiryDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(filepath.Join(t.TempDir(), "wallet-expiry.db"))
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "wallet_expiry_test_"}})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			previousDB, previousType := DB, common.MainDatabaseType()
+			DB = db
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			initCol()
+			models := []any{&User{}, &TopUp{}, &WalletQuotaExpiryPolicy{}, &WalletQuotaExpiryReservation{}, &WalletQuotaExpiryAllocation{}}
+			t.Cleanup(func() {
+				DB = previousDB
+				common.SetMainDatabaseType(previousType)
+				initCol()
+				assert.NoError(t, db.Migrator().DropTable(models...))
+				assert.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(models...))
+			resetBatchUpdateTestState(t)
+			checkWalletQuotaExpiryLifecycle(t)
+		})
+	}
+}
+
+func checkWalletQuotaExpiryLifecycle(t *testing.T) {
+	enableWalletQuotaExpiryForTest(t, true)
+
+	user := User{Username: "expiry-test-" + common.GetRandomString(8), Password: "unused", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, Quota: 1000, AffCode: "expiry-" + common.GetRandomString(8)}
+	require.NoError(t, DB.Create(&user).Error)
+	require.NoError(t, ReplaceWalletQuotaExpiryPolicies(3, nil))
+
+	completed := common.GetTimestamp()
+	order := seedWalletQuotaExpiryTopUp(t, user.Id, 300, completed)
+	var credited TopUp
+	require.NoError(t, DB.First(&credited, order.Id).Error)
+	assert.EqualValues(t, completed+3*24*60*60, credited.QuotaExpiresAt)
+	assert.EqualValues(t, 300, credited.QuotaRemaining)
+
+	reserved, err := ReserveWalletQuotaWithExpiry(user.Id, "refund-before-expiry", 200, true)
+	require.NoError(t, err)
+	assert.True(t, reserved)
+	assert.Equal(t, 1100, getUserQuotaFromDB(t, user.Id))
+	require.NoError(t, SettleWalletQuotaWithReservation(user.Id, -200, nil, "refund-before-expiry", false))
+	assert.Equal(t, 1300, getUserQuotaFromDB(t, user.Id))
+	require.NoError(t, DB.First(&credited, order.Id).Error)
+	assert.EqualValues(t, 300, credited.QuotaRemaining)
+
+	reserved, err = ReserveWalletQuotaWithExpiry(user.Id, "refund-after-expiry", 200, true)
+	require.NoError(t, err)
+	assert.True(t, reserved)
+	results, err := ExpireDueWalletQuotaCredits(10)
+	require.NoError(t, err)
+	assert.Empty(t, results)
+	require.NoError(t, DB.Model(&TopUp{}).Where("id = ?", order.Id).Update("quota_expires_at", common.GetTimestamp()-1).Error)
+	results, err = ExpireDueWalletQuotaCredits(10)
+	require.NoError(t, err)
+	assert.Equal(t, []WalletQuotaExpiryResult{{UserID: user.Id, Quota: 100}}, results)
+	results, err = ExpireDueWalletQuotaCredits(10)
+	require.NoError(t, err)
+	assert.Empty(t, results)
+	assert.Equal(t, 1000, getUserQuotaFromDB(t, user.Id))
+	enableWalletQuotaExpiryForTest(t, false)
+	require.NoError(t, SettleWalletQuotaWithReservation(user.Id, -200, nil, "refund-after-expiry", false))
+	assert.Equal(t, 1000, getUserQuotaFromDB(t, user.Id))
+	require.NoError(t, DB.First(&credited, order.Id).Error)
+	assert.Zero(t, credited.QuotaRemaining)
+	assert.False(t, walletQuotaExpiryEnabled())
+
+	enableWalletQuotaExpiryForTest(t, true)
+	exempt := createReserveTestUser(t, 0)
+	require.NoError(t, ReplaceWalletQuotaExpiryPolicies(3, []WalletQuotaExpiryPolicy{{UserID: exempt.Id, Days: 0}}))
+	exemptOrder := seedWalletQuotaExpiryTopUp(t, exempt.Id, 50, completed)
+	assert.Zero(t, exemptOrder.QuotaExpiresAt)
+	assert.Equal(t, 50, getUserQuotaFromDB(t, exempt.Id))
+
+	// A pre-activation batch debt consumes the part of a new top-up which
+	// covers that debt. It cannot later turn into a second debit at expiry.
+	debtor := createReserveTestUser(t, 0)
+	common.BatchUpdateEnabled = true
+	addNewRecord(BatchUpdateTypeUserQuota, debtor.Id, -80)
+	debtOrder := seedWalletQuotaExpiryTopUp(t, debtor.Id, 100, completed)
+	require.NoError(t, batchUpdate())
+	assert.Equal(t, 20, getUserQuotaFromDB(t, debtor.Id))
+	var reconciled TopUp
+	require.NoError(t, DB.First(&reconciled, debtOrder.Id).Error)
+	assert.EqualValues(t, 20, reconciled.QuotaRemaining)
+	require.NoError(t, DB.Model(&TopUp{}).Where("id = ?", debtOrder.Id).Update("quota_expires_at", common.GetTimestamp()-1).Error)
+	results, err = ExpireDueWalletQuotaCredits(10)
+	require.NoError(t, err)
+	assert.Equal(t, []WalletQuotaExpiryResult{{UserID: debtor.Id, Quota: 20}}, results)
+	assert.Zero(t, getUserQuotaFromDB(t, debtor.Id))
+
+	useUserCacheMiniRedis(t)
+	rewardBuyer := createReserveTestUser(t, 0)
+	rewardOrder := seedWalletQuotaExpiryTopUp(t, rewardBuyer.Id, 100, completed)
+	_, err = GetUserCache(rewardBuyer.Id)
+	require.NoError(t, err)
+	require.NoError(t, ApplyWalletChange(rewardBuyer.Id, func(_ *gorm.DB, change *WalletChange) error {
+		change.Debit = 60
+		return nil
+	}))
+	assert.Equal(t, 40, getUserQuotaFromDB(t, rewardBuyer.Id))
+	cachedBuyer, err := GetUserCache(rewardBuyer.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 40, cachedBuyer.Quota)
+	require.NoError(t, DB.First(&rewardOrder, rewardOrder.Id).Error)
+	assert.EqualValues(t, 40, rewardOrder.QuotaRemaining)
+	tracked, err := HasWalletQuotaExpiry(rewardBuyer.Id)
+	require.NoError(t, err)
+	assert.True(t, tracked)
+
+	// A replica that missed the top-up's Redis write can still have an old
+	// negative routing hint after the extension is disabled.
+	enableWalletQuotaExpiryForTest(t, false)
+	require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(rewardBuyer.Id), "WalletQuotaExpiry", "0").Err())
+	reserved, err = TryReserveUserQuota(rewardBuyer.Id, 25)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	assert.Equal(t, 15, getUserQuotaFromDB(t, rewardBuyer.Id))
+	require.NoError(t, DB.First(&rewardOrder, rewardOrder.Id).Error)
+	assert.EqualValues(t, 15, rewardOrder.QuotaRemaining)
+}

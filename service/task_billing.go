@@ -280,11 +280,19 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	// 2. 退还令牌额度
 	taskAdjustTokenQuota(ctx, task, -quota)
 
-	// 3. 回减预扣时累计的用户和渠道用量，请求次数保持不变
+	recordTaskRefund(task, quota, reason)
+
+	// 资金退款完成后再清除持久化标记。回写失败必须显式告警。
+	task.Quota = 0
+	if err := task.UpdateQuota(); err != nil {
+		logger.LogError(ctx, common.LogText("refund succeeded but clearing the task quota failed, task %s: %s", task.TaskID, err.Error()))
+	}
+	return true
+}
+
+func recordTaskRefund(task *model.Task, quota int, reason string) {
 	model.UpdateUserUsedQuota(task.UserId, -quota)
 	model.UpdateChannelUsedQuota(task.ChannelId, -quota)
-
-	// 4. 记录日志
 	other := taskBillingOther(task)
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("reason", reason)
@@ -298,14 +306,6 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		Group:     task.Group,
 		Other:     other,
 	})
-
-	// 5. 资金退款完成后再清除持久化标记。
-	// 回写失败必须显式告警，避免漏掉潜在的重复退款风险。
-	task.Quota = 0
-	if err := task.UpdateQuota(); err != nil {
-		logger.LogError(ctx, common.LogText("refund succeeded but clearing the task quota failed, task %s: %s", task.TaskID, err.Error()))
-	}
-	return true
 }
 
 // commitTaskQuota also releases the settlement hold when the original charge
@@ -361,7 +361,11 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 
 	task.Quota = actualQuota
 	commitTaskQuota(ctx, task)
+	recordTaskQuotaDifference(task, preConsumedQuota, actualQuota, reason, clamps...)
+}
 
+func recordTaskQuotaDifference(task *model.Task, preConsumedQuota, actualQuota int, reason *common.Message, clamps ...*common.QuotaClamp) {
+	quotaDelta := actualQuota - preConsumedQuota
 	// 提交阶段已经累计过一次请求；结算阶段只调整最终用量。
 	model.UpdateUserUsedQuota(task.UserId, quotaDelta)
 	model.UpdateChannelUsedQuota(task.ChannelId, quotaDelta)
@@ -400,8 +404,23 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
 func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) bool {
-	if totalTokens <= 0 {
+	charge := taskChargeFromTokens(task, totalTokens)
+	if charge == nil {
 		return false
+	}
+	RecalculateTaskQuota(ctx, task, charge.quota, charge.reason, charge.clamp)
+	return true
+}
+
+type taskCompletionCharge struct {
+	quota  int
+	reason *common.Message
+	clamp  *common.QuotaClamp
+}
+
+func taskChargeFromTokens(task *model.Task, totalTokens int) *taskCompletionCharge {
+	if totalTokens <= 0 {
+		return nil
 	}
 
 	modelName := taskModelName(task)
@@ -410,7 +429,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
 	// 只有配置了倍率(非固定价格)时才按 token 重新计费
 	if !hasRatioSetting || modelRatio <= 0 {
-		return false
+		return nil
 	}
 
 	// 获取用户和组的倍率信息
@@ -422,7 +441,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		}
 	}
 	if group == "" {
-		return false
+		return nil
 	}
 
 	groupRatio := ratio_setting.GetGroupRatio(group)
@@ -450,8 +469,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		"group_ratio":      fmt.Sprintf("%.2f", finalGroupRatio),
 		"other_multiplier": fmt.Sprintf("%.4f", otherMultiplier),
 	})
-	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
-	return true
+	return &taskCompletionCharge{quota: actualQuota, reason: reason, clamp: clamp}
 }
 
 // EvaluateTaskCompletionUsage evaluates actual facts against the frozen task

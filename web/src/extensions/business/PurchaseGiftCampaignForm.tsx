@@ -1,0 +1,299 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useForm, useWatch } from 'react-hook-form'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
+import {
+  Form,
+  FormControl,
+  FormDescription,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Textarea } from '@/components/ui/textarea'
+import { getAdminPlans } from '@/features/subscriptions/api'
+import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatQuotaWithCurrency } from '@/lib/currency'
+import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
+
+import {
+  purchaseGiftCampaignForm,
+  purchaseGiftQueryKey,
+  savePurchaseGiftCampaign,
+  type PurchaseGiftCampaign,
+  type PurchaseGiftCampaignForm as FormValues,
+} from './purchase-gift-admin'
+
+type Props = {
+  campaign?: PurchaseGiftCampaign
+  disabled: boolean
+  onClose: () => void
+}
+
+export function PurchaseGiftCampaignForm(props: Props) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const queryClient = useQueryClient()
+  const form = useForm<FormValues>({
+    resolver: zodResolver(purchaseGiftCampaignForm),
+    defaultValues: {
+      label: props.campaign?.label ?? '',
+      description: props.campaign?.description ?? '',
+      kind: props.campaign?.kind ?? 'topup',
+      target_quota: props.campaign?.target_quota
+        ? String(props.campaign.target_quota)
+        : '',
+      plan_id: props.campaign?.plan_id ? String(props.campaign.plan_id) : '',
+      enabled: props.campaign?.enabled ?? false,
+    },
+  })
+  const kind = useWatch({ control: form.control, name: 'kind' })
+  const quota = Number(
+    useWatch({ control: form.control, name: 'target_quota' })
+  )
+  const plans = useQuery({
+    queryKey: ['admin-subscription-plans', 'purchase-gifts'],
+    queryFn: async () => requireServerSuccess(await getAdminPlans()).data ?? [],
+    enabled: kind === 'subscription',
+    meta: { errorToast: false },
+  })
+  const save = useMutation({
+    mutationFn: savePurchaseGiftCampaign,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: purchaseGiftQueryKey })
+      toast.success(t('Settings updated successfully'))
+      props.onClose()
+    },
+    onError: (error) =>
+      handleServerError(error, t('Failed to update settings')),
+  })
+  const busy = props.disabled || save.isPending
+  const kindItems = [
+    { value: 'topup', label: t('Wallet top-up') },
+    { value: 'subscription', label: t('Subscription plan') },
+  ] as const
+  const planItems = (plans.data ?? []).map(({ plan }) => ({
+    value: String(plan.id),
+    label: plan.title,
+  }))
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !save.isPending) props.onClose()
+      }}
+      title={
+        props.campaign
+          ? t('Edit purchase gift campaign')
+          : t('Add purchase gift campaign')
+      }
+      description={t(
+        'A successful matching order receives one code while supplies last.'
+      )}
+    >
+      <Form {...form}>
+        <form
+          className='space-y-4'
+          onSubmit={form.handleSubmit((value) => {
+            save.mutate({
+              ...value,
+              id: props.campaign?.id ?? 0,
+              target_quota:
+                value.kind === 'topup' ? Number(value.target_quota) : 0,
+              plan_id:
+                value.kind === 'subscription' ? Number(value.plan_id) : 0,
+            })
+          })}
+          noValidate
+        >
+          <FormField
+            control={form.control}
+            name='label'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Public label')}</FormLabel>
+                <FormControl>
+                  <Input {...field} maxLength={120} disabled={busy} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='description'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Description')}</FormLabel>
+                <FormControl>
+                  <Textarea {...field} maxLength={2000} disabled={busy} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='kind'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Qualifying purchase')}</FormLabel>
+                <Select
+                  items={kindItems}
+                  value={field.value}
+                  onValueChange={field.onChange}
+                  disabled={busy}
+                >
+                  <FormControl>
+                    <SelectTrigger className='w-full'>
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent alignItemWithTrigger={false}>
+                    {kindItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormItem>
+            )}
+          />
+          {kind === 'topup' ? (
+            <FormField
+              control={form.control}
+              name='target_quota'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Exact credited quota units')}</FormLabel>
+                  <FormControl>
+                    <Input {...field} inputMode='numeric' disabled={busy} />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Match the quota credited to the wallet after payment.')}
+                    {Number.isSafeInteger(quota) &&
+                      quota > 0 &&
+                      ` ${t('Equivalent balance: {{amount}}', {
+                        amount: formatQuotaWithCurrency(quota, { locale }),
+                      })}`}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          ) : (
+            <FormField
+              control={form.control}
+              name='plan_id'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Subscription plan')}</FormLabel>
+                  <Select
+                    items={planItems}
+                    value={field.value}
+                    onValueChange={field.onChange}
+                    disabled={busy || plans.isFetching}
+                  >
+                    <FormControl>
+                      <SelectTrigger className='w-full'>
+                        <SelectValue
+                          placeholder={t('Select a subscription plan.')}
+                        />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent alignItemWithTrigger={false}>
+                      {planItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {plans.isError && (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      onClick={() => void plans.refetch()}
+                    >
+                      {t('Retry')}
+                    </Button>
+                  )}
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
+          <FormField
+            control={form.control}
+            name='enabled'
+            render={({ field }) => (
+              <FormItem>
+                <SettingsSwitchField
+                  controlId='purchase-gift-campaign-enabled'
+                  label={t('Enabled')}
+                  checked={field.value}
+                  disabled={busy}
+                  onCheckedChange={field.onChange}
+                />
+              </FormItem>
+            )}
+          />
+          <div className='flex flex-wrap justify-end gap-2'>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={props.onClose}
+              disabled={save.isPending}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='submit'
+              disabled={
+                busy || (kind === 'subscription' && !plans.data?.length)
+              }
+            >
+              {t('Save changes')}
+            </Button>
+          </div>
+        </form>
+      </Form>
+    </Dialog>
+  )
+}

@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Crown, RefreshCw, Sparkles, Check } from 'lucide-react'
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import {
+  useState,
+  useEffect,
+  useMemo,
+  useCallback,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -71,6 +77,7 @@ interface SubscriptionPlansCardProps {
   userQuota?: number
   enhanced?: boolean
   onPurchaseSuccess?: () => void | Promise<void>
+  renderPlanBenefits?: (plan: PlanRecord) => ReactNode
 }
 
 const SECONDS_PER_DAY = 86400
@@ -109,6 +116,7 @@ export function SubscriptionPlansCard({
   userQuota,
   enhanced = false,
   onPurchaseSuccess,
+  renderPlanBenefits,
 }: SubscriptionPlansCardProps) {
   const { t } = useTranslation()
 
@@ -465,6 +473,7 @@ export function SubscriptionPlansCard({
           isCurrent={isCurrent}
           remainingDays={getRemainingDays}
           onBuy={buy}
+          renderPlanBenefits={renderPlanBenefits}
         />
         {dialog}
       </>
@@ -727,6 +736,7 @@ export function SubscriptionPlansCard({
                           <span>{label}</span>
                         </div>
                       ))}
+                      {renderPlanBenefits?.(p)}
                     </div>
 
                     <Separator className='mb-3' />

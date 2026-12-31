@@ -132,6 +132,18 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/rewards/admin/:id":    accessTokenSessionRule,
 	"DELETE /api/rewards/admin/:id": accessTokenSessionRule,
 
+	// Wallet quota expiry settings require an interactive admin session.
+	"GET /api/user/quota-expiration": accessTokenSessionRule,
+	"PUT /api/user/quota-expiration": accessTokenSessionRule,
+
+	// Gift codes and inventory are available only to interactive dashboard sessions.
+	"GET /api/purchase-gifts/public":             accessTokenSessionRule,
+	"GET /api/purchase-gifts/self":               accessTokenSessionRule,
+	"GET /api/purchase-gifts/admin":              accessTokenSessionRule,
+	"PUT /api/purchase-gifts/admin":              accessTokenSessionRule,
+	"POST /api/purchase-gifts/admin/:id/codes":   accessTokenSessionRule,
+	"DELETE /api/purchase-gifts/admin/:id/codes": accessTokenSessionRule,
+
 	// router/api-router.go: /api/subscription
 	"GET /api/subscription/plans":                                    accessTokenScopeRule("wallet:read"),
 	"GET /api/subscription/self":                                     accessTokenScopeRule("wallet:read"),

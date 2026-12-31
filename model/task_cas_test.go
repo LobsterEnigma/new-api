@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -265,8 +267,138 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 					})
 				}
 			}
+			t.Run("wallet settlement", testTaskWalletSettlement)
 		})
 	}
+}
+
+func testTaskWalletSettlement(t *testing.T) {
+	t.Helper()
+	previousMain := common.MainDatabaseType()
+	previousLog := common.LogDatabaseType()
+	mainType := map[string]common.DatabaseType{
+		"sqlite": common.DatabaseTypeSQLite, "mysql": common.DatabaseTypeMySQL, "postgres": common.DatabaseTypePostgreSQL,
+	}[DB.Dialector.Name()]
+	require.NotZero(t, mainType)
+	common.SetDatabaseTypes(mainType, previousLog)
+	t.Cleanup(func() { common.SetDatabaseTypes(previousMain, previousLog) })
+	models := []any{&User{}, &Token{}, &TopUp{}, &WalletQuotaExpiryReservation{}, &WalletQuotaExpiryAllocation{}}
+	require.NoError(t, DB.AutoMigrate(models...))
+	t.Cleanup(func() { assert.NoError(t, DB.Migrator().DropTable(models...)) })
+	user := createReserveTestUser(t, 130)
+	require.NoError(t, DB.Model(&user).UpdateColumn("wallet_quota_expiry_tracked", true).Error)
+	token := createReserveTestToken(t, 100)
+	require.NoError(t, applyTokenQuotaDelta(DB, token.Id, -60))
+	now := common.GetTimestamp()
+	order := TopUp{UserId: user.Id, TradeNo: "wallet-task-order", Status: common.TopUpStatusSuccess, QuotaExpiresAt: now + 3600, QuotaRemaining: 100}
+	require.NoError(t, DB.Create(&order).Error)
+	reserved, err := ReserveWalletQuotaWithExpiry(user.Id, "wallet-task-reservation", 60, true)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	task := &Task{
+		TaskID: "wallet-task", UserId: user.Id, Quota: 50, Status: TaskStatusInProgress, SubmissionPending: true,
+		PrivateData: TaskPrivateData{WalletQuotaReservationID: "wallet-task-reservation", TokenId: token.Id},
+	}
+	const callback = "test:fail_wallet_task_token_write"
+	updates := DB.Callback().Update()
+	failTokenWrite := true
+	require.NoError(t, updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if failTokenWrite && tx.Statement.Table == DB.NamingStrategy.TableName("Token") {
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, updates.Remove(callback)) })
+	settlementToken := &SettlementToken{ID: token.Id, Key: token.Key}
+	err = task.InsertWithWalletSettlement(t.Context(), -10, settlementToken, true)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Zero(t, task.ID)
+	assert.False(t, HasUnfinishedSyncTasks(), "an unconfirmed submission must not leave a task row")
+	assert.Equal(t, 70, getUserQuotaFromDB(t, user.Id))
+
+	failTokenWrite = false
+	require.NoError(t, task.InsertWithWalletSettlement(t.Context(), -10, settlementToken, true))
+	assert.False(t, task.SubmissionPending)
+	assert.Equal(t, 80, getUserQuotaFromDB(t, user.Id))
+	terminal := *task
+	terminal.Status = TaskStatusFailure
+	terminal.Progress = "100%"
+	terminal.FailReason = "upstream failure"
+	terminal.FinishTime = now
+	// A failure after the status write must leave the task and the refund
+	// available to retry. A failed token write runs after funds were changed.
+	failTokenWrite = true
+	won, err := terminal.SettleTaskWalletQuota(TaskStatusInProgress, 0)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, won)
+	var stored Task
+	require.NoError(t, DB.First(&stored, task.ID).Error)
+	assert.Equal(t, TaskStatus(TaskStatusInProgress), stored.Status)
+	assert.Equal(t, 50, stored.Quota)
+	assert.Equal(t, 80, getUserQuotaFromDB(t, user.Id))
+
+	stale := terminal
+	failTokenWrite = false
+	require.NoError(t, DB.Model(&order).UpdateColumn("quota_expires_at", now-1).Error)
+	won, err = terminal.SettleTaskWalletQuota(TaskStatusInProgress, 0)
+	require.NoError(t, err)
+	require.True(t, won)
+	assert.Empty(t, terminal.PrivateData.WalletQuotaReservationID)
+	assert.Equal(t, 30, getUserQuotaFromDB(t, user.Id), "the refund cannot restore expired credit")
+	adjustedToken, err := GetTokenById(token.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 100, adjustedToken.RemainQuota)
+
+	won, err = stale.SettleTaskWalletQuota(TaskStatusInProgress, 0)
+	require.NoError(t, err)
+	assert.False(t, won, "the old poll cannot debit or refund again")
+	stored = Task{}
+	require.NoError(t, DB.First(&stored, task.ID).Error)
+	assert.Equal(t, TaskStatus(TaskStatusFailure), stored.Status)
+	assert.Equal(t, "upstream failure", stored.FailReason)
+	assert.Zero(t, stored.Quota)
+	assert.Empty(t, stored.PrivateData.WalletQuotaReservationID)
+
+	free := &Task{TaskID: "wallet-task-free", UserId: user.Id, Status: TaskStatusInProgress,
+		PrivateData: TaskPrivateData{WalletQuotaReservationID: "wallet-task-free-reservation"}}
+	require.NoError(t, free.InsertWithWalletSettlement(t.Context(), 0, nil, true))
+	free.Status = TaskStatusSuccess
+	won, err = free.SettleTaskWalletQuota(TaskStatusInProgress, 12)
+	require.NoError(t, err)
+	require.True(t, won)
+	assert.Equal(t, 18, getUserQuotaFromDB(t, user.Id), "a zero-cost submission can still charge for its final result")
+	assert.Empty(t, free.PrivateData.WalletQuotaReservationID)
+	t.Run("commit response lost", func(t *testing.T) {
+		useUserCacheMiniRedis(t)
+		cachedQuota, err := GetUserQuota(user.Id, false)
+		require.NoError(t, err)
+		require.Equal(t, 18, cachedQuota)
+		reserved, err := ReserveWalletQuotaWithExpiry(user.Id, "wallet-task-uncertain-reservation", 6, true)
+		require.NoError(t, err)
+		require.True(t, reserved)
+		task := &Task{TaskID: "wallet-task-uncertain", UserId: user.Id, Quota: 4, Status: TaskStatusInProgress,
+			PrivateData: TaskPrivateData{WalletQuotaReservationID: "wallet-task-uncertain-reservation"}}
+		sqlDB, err := DB.DB()
+		require.NoError(t, err)
+		originalPool, originalStatementPool := DB.ConnPool, DB.Statement.ConnPool
+		pool := &batchCommitPool{ConnPool: sqlDB}
+		DB.ConnPool, DB.Statement.ConnPool = pool, pool
+		t.Cleanup(func() { DB.ConnPool, DB.Statement.ConnPool = originalPool, originalStatementPool })
+		lostCommitResponse := errors.New("test lost commit response")
+		pool.nextCommit = func(tx *sql.Tx) error { return errors.Join(tx.Rollback(), lostCommitResponse) }
+		err = task.InsertWithWalletSettlement(t.Context(), -2, nil, true)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrSettlementCommitUnknown)
+		assert.Zero(t, task.ID)
+		assert.Equal(t, 12, getUserQuotaFromDB(t, user.Id))
+
+		pool.nextCommit = func(tx *sql.Tx) error { return errors.Join(tx.Commit(), lostCommitResponse) }
+		require.NoError(t, task.InsertWithWalletSettlement(t.Context(), -2, nil, true))
+		assert.NotZero(t, task.ID)
+		assert.Equal(t, 14, getUserQuotaFromDB(t, user.Id))
+		cachedQuota, err = GetUserQuota(user.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, 14, cachedQuota, "confirmed commits publish the wallet cache delta once")
+	})
 }
 
 func TestGetTaskForProtocolObservationScopesOwnerAndPlatform(t *testing.T) {

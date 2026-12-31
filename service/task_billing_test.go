@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -706,6 +707,98 @@ func TestSettleMidjourneyTaskBillingRequiresPersistedTask(t *testing.T) {
 	assert.Equal(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 }
 
+func TestMidjourneyWalletSettlementKeepsChargeAndTaskTogether(t *testing.T) {
+	db := useProviderPluginDatabase(t)
+	tables := []any{&model.Midjourney{}, &model.Token{}, &model.TopUp{}, &model.WalletQuotaExpiryReservation{}, &model.WalletQuotaExpiryAllocation{}, &model.Log{}}
+	require.NoError(t, db.AutoMigrate(tables...))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
+
+	const userID, tokenID, channelID = 48, 48, 48
+	seedUser(t, userID, 130)
+	seedToken(t, tokenID, userID, "midjourney-wallet-expiry-test", 100)
+	seedChannel(t, channelID)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", userID).UpdateColumn("wallet_quota_expiry_tracked", true).Error)
+	now := common.GetTimestamp()
+	order := model.TopUp{UserId: userID, TradeNo: "midjourney-credit-order", Status: common.TopUpStatusSuccess, QuotaExpiresAt: now + 3600, QuotaRemaining: 100}
+	require.NoError(t, db.Create(&order).Error)
+	info := &relaycommon.RelayInfo{UserId: userID, TokenId: tokenID, TokenKey: "midjourney-wallet-expiry-test"}
+	info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
+	task := &model.Midjourney{UserId: userID, MjId: "mj-reserved", ChannelId: channelID, Status: "IN_PROGRESS", Progress: "0%"}
+	prepared, err := PrepareMidjourneyTaskBilling(info, task, 60, true)
+	require.NoError(t, err)
+	require.True(t, prepared)
+
+	const callback = "test:fail_midjourney_token_write"
+	failTokenWrite := true
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if failTokenWrite && tx.Statement.Table == db.NamingStrategy.TableName("Token") {
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Update().Remove(callback)) })
+	billed, insertErr, billingErr := PersistAndSettleMidjourneyTaskBilling(info, task, prepared)
+	require.ErrorIs(t, insertErr, context.DeadlineExceeded)
+	require.NoError(t, billingErr)
+	assert.False(t, billed)
+	assert.Nil(t, model.GetByMJId(userID, task.MjId))
+	assert.Equal(t, 130, getUserQuota(t, userID))
+	assert.Equal(t, 100, getTokenRemainQuota(t, tokenID))
+
+	failTokenWrite = false
+	billed, insertErr, billingErr = PersistAndSettleMidjourneyTaskBilling(info, task, prepared)
+	require.NoError(t, insertErr)
+	require.NoError(t, billingErr)
+	require.True(t, billed)
+	require.NotEmpty(t, task.WalletQuotaReservationID)
+	assert.Equal(t, task.WalletQuotaReservationID, getMidjourneyTask(t, task.Id).WalletQuotaReservationID)
+	assert.Equal(t, 70, getUserQuota(t, userID))
+	assert.Equal(t, 40, getTokenRemainQuota(t, tokenID))
+	seedChargedAccounting(t, userID, channelID, tokenID, 60, 1)
+
+	require.NoError(t, db.Model(&order).UpdateColumn("quota_expires_at", now-1).Error)
+	task.Status = "FAILURE"
+	task.Progress = "100%"
+	stale := *task
+	failTokenWrite = true
+	won, err := CompleteMidjourneyWalletTask(task, "IN_PROGRESS", true, "Composition failed")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, won)
+	assert.Equal(t, "IN_PROGRESS", getMidjourneyTask(t, task.Id).Status)
+	assert.Equal(t, 70, getUserQuota(t, userID))
+
+	failTokenWrite = false
+	won, err = CompleteMidjourneyWalletTask(task, "IN_PROGRESS", true, "Composition failed")
+	require.NoError(t, err)
+	require.True(t, won)
+	persisted := getMidjourneyTask(t, task.Id)
+	assert.Equal(t, "FAILURE", persisted.Status)
+	assert.Empty(t, persisted.WalletQuotaReservationID)
+	assert.Zero(t, persisted.Quota)
+	assert.Equal(t, 30, getUserQuota(t, userID), "a failed task must not restore expired credit")
+	assert.Equal(t, 100, getTokenRemainQuota(t, tokenID))
+	won, err = CompleteMidjourneyWalletTask(&stale, "IN_PROGRESS", true, "Composition failed")
+	require.NoError(t, err)
+	assert.False(t, won)
+	assert.Equal(t, int64(1), countLogs(t))
+
+	inline := &model.Midjourney{UserId: userID, MjId: "mj-inline", ChannelId: channelID, Status: "SUCCESS", Progress: "100%"}
+	prepared, err = PrepareMidjourneyTaskBilling(info, inline, 10, true)
+	require.NoError(t, err)
+	billed, insertErr, billingErr = PersistAndSettleMidjourneyTaskBilling(info, inline, prepared)
+	require.NoError(t, insertErr)
+	require.NoError(t, billingErr)
+	require.True(t, billed)
+	persisted = getMidjourneyTask(t, inline.Id)
+	assert.Equal(t, "SUCCESS", persisted.Status)
+	assert.Equal(t, 10, persisted.Quota)
+	assert.Empty(t, persisted.WalletQuotaReservationID)
+	assert.Equal(t, 20, getUserQuota(t, userID))
+	assert.Equal(t, 90, getTokenRemainQuota(t, tokenID))
+	var holds int64
+	require.NoError(t, db.Model(&model.WalletQuotaExpiryReservation{}).Where("user_id = ?", userID).Count(&holds).Error)
+	assert.Zero(t, holds, "finished tasks must release their reservations")
+}
+
 func TestMidjourneyRefundRestoresEveryAccountingElementOnBillingChannel(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
@@ -985,6 +1078,21 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	assert.Equal(t, "test-model", log.ModelName)
 	assert.Zero(t, task.Quota)
 	assert.Zero(t, getTaskQuota(t, task.ID))
+}
+
+func TestExpiryTrackedWalletDisablesTrustedPreconsume(t *testing.T) {
+	previous := operation_setting.GetQuotaSetting().TrustQuotaUSD
+	operation_setting.GetQuotaSetting().TrustQuotaUSD = 1
+	t.Cleanup(func() { operation_setting.GetQuotaSetting().TrustQuotaUSD = previous })
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("token_quota", 10000)
+	info := &relaycommon.RelayInfo{UserQuota: int(common.QuotaPerUnit * 2), TokenUnlimited: true}
+	funding := &WalletFunding{userId: 1, expiryTracked: true}
+	session := &BillingSession{relayInfo: info, funding: funding}
+	assert.False(t, session.shouldTrust(c), "tracked credits need their exact reservation for later expiry-safe settlement")
+
+	funding.expiryTracked = false
+	assert.True(t, session.shouldTrust(c), "untracked wallets keep the existing trust optimization")
 }
 
 func TestRefundTaskQuota_Subscription(t *testing.T) {

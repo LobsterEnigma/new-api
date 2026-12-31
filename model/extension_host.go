@@ -42,6 +42,8 @@ func ApplyWalletChange(uid int, record func(*gorm.DB, *WalletChange) error) erro
 	var change WalletChange
 	var creditGen *string
 	var generation string
+	var expiryGeneration *string
+	var expired int64
 	err := settlementTransaction(func(tx *gorm.DB) error {
 		if err := record(tx, &change); err != nil {
 			return err
@@ -67,6 +69,28 @@ func ApplyWalletChange(uid int, record func(*gorm.DB, *WalletChange) error) erro
 				}
 				generation = gen
 			}
+			now := common.GetTimestamp()
+			balance, expiredQuota, tracked, err := prepareWalletQuotaDebitTx(tx, uid, now)
+			if err != nil {
+				return err
+			}
+			if balance < change.Debit {
+				return common.NewMessage("Insufficient balance")
+			}
+			expired = expiredQuota
+			if tracked {
+				if common.BatchUpdateEnabled && common.RedisEnabled && expired > 0 {
+					if cached, err := cacheGetUserBase(uid); err == nil && int64(cached.Quota) < expired {
+						return common.NewMessage("Insufficient balance")
+					}
+				}
+				if err := consumeWalletQuotaLotsTx(tx, uid, int64(change.Debit), "", now); err != nil {
+					return err
+				}
+				if expired > 0 {
+					expiryGeneration, _ = settlementCacheGenerations(uid, nil)
+				}
+			}
 			debit := tx.Model(&User{}).Where("id = ? AND quota >= ?", uid, change.Debit).Update("quota", gorm.Expr("quota - ?", change.Debit))
 			if debit.Error != nil {
 				return debit.Error
@@ -74,7 +98,6 @@ func ApplyWalletChange(uid int, record func(*gorm.DB, *WalletChange) error) erro
 			if debit.RowsAffected != 1 {
 				return common.NewMessage("Insufficient balance")
 			}
-
 		}
 		if change.Credit > 0 {
 			if err := increaseUserQuota(tx, uid, change.Credit); err != nil {
@@ -93,6 +116,7 @@ func ApplyWalletChange(uid int, record func(*gorm.DB, *WalletChange) error) erro
 		}
 		return err
 	}
+	syncTrackedWalletQuota(uid, -expired, expiryGeneration)
 	syncWalletCredit(uid, change.Credit, creditGen)
 	return nil
 }

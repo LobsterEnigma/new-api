@@ -685,6 +685,11 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if err := tx.Save(&order).Error; err != nil {
 			return err
 		}
+		if order.Money > 0 {
+			if err := GrantPurchaseGiftTx(tx, order.UserId, PurchaseGiftSubscription, order.TradeNo, 0, order.PlanId); err != nil {
+				return err
+			}
+		}
 		logUserId = order.UserId
 		logPlanTitle = plan.Title
 		logMoney = order.Money
@@ -822,6 +827,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 	var logPlanTitle string
 	var logMoney float64
 	var chargedQuota int
+	var expiredQuota int64
 	var upgradeGroup string
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		plan, err := getSubscriptionPlanByIdTx(tx, planId)
@@ -850,10 +856,28 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		if !plan.PurchaseGroups.Allows(user.Group) {
 			return errSubscriptionPurchaseGroup()
 		}
+		now := common.GetTimestamp()
+		if user.WalletQuotaExpiryTracked && requiredQuota > 0 {
+			expiredQuota, err = expireUserWalletQuotaTx(tx, userId, now)
+			if err != nil {
+				return err
+			}
+			user.Quota -= int(expiredQuota)
+			if common.BatchUpdateEnabled && common.RedisEnabled {
+				if cached, err := cacheGetUserBase(userId); err == nil {
+					user.Quota = min(user.Quota, cached.Quota-int(expiredQuota))
+				}
+			}
+		}
 		if requiredQuota > 0 && user.Quota < requiredQuota {
 			return common.NewMessage("Insufficient balance")
 		}
 		if requiredQuota > 0 {
+			if user.WalletQuotaExpiryTracked {
+				if err := consumeWalletQuotaLotsTx(tx, userId, int64(requiredQuota), "", now); err != nil {
+					return err
+				}
+			}
 			if err := tx.Model(&User{}).Where("id = ?", userId).
 				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
 				return err
@@ -865,7 +889,6 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return err
 		}
 
-		now := common.GetTimestamp()
 		tradeNo := fmt.Sprintf("SUBBALUSR%dNO%s%d", userId, common.GetRandomString(6), time.Now().UnixNano())
 		order := &SubscriptionOrder{
 			UserId:          userId,
@@ -882,6 +905,11 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		if err := tx.Create(order).Error; err != nil {
 			return err
 		}
+		if requiredQuota > 0 {
+			if err := GrantPurchaseGiftTx(tx, userId, PurchaseGiftSubscription, order.TradeNo, 0, planId); err != nil {
+				return err
+			}
+		}
 
 		logPlanTitle = plan.Title
 		logMoney = plan.PriceAmount
@@ -895,8 +923,8 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		return err
 	}
 
-	if chargedQuota > 0 {
-		if err := cacheDecrUserQuota(userId, int64(chargedQuota)); err != nil {
+	if chargedQuota > 0 || expiredQuota > 0 {
+		if err := cacheDecrUserQuota(userId, int64(chargedQuota)+expiredQuota); err != nil {
 			common.SysLog(common.LogText("failed to decrease user quota cache after subscription balance purchase: %s", err.Error()))
 		}
 	}

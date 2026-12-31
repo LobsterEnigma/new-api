@@ -22,6 +22,12 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import { activePlugins, campaignKinds } from '@/extensions/business/registry'
 import { WalletExtension } from '@/extensions/wallet/WalletExtension'
+import { PurchaseGiftCodesCenter } from '@/features/purchase-gifts/components/PurchaseGiftCodesCenter'
+import { PurchaseGiftOfferList } from '@/features/purchase-gifts/components/PurchaseGiftOfferList'
+import {
+  usePurchaseGiftOffers,
+  useShowPurchaseGiftCodes,
+} from '@/features/purchase-gifts/hooks'
 import { RewardsCenter } from '@/features/rewards'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
@@ -283,6 +289,11 @@ export function Wallet(props: WalletProps) {
   )
 
   const active = activePlugins(status?.business_plugins)
+  const purchaseGiftsEnabled = active.includes('purchase-gifts')
+  const purchaseGiftOffers = usePurchaseGiftOffers(purchaseGiftsEnabled)
+  const showPurchaseGiftCodes = useShowPurchaseGiftCodes(
+    status ? purchaseGiftsEnabled : undefined
+  )
   const kinds = campaignKinds.filter((kind) => active.includes(kind))
   const rebates = (compact = false) =>
     active.includes('rebate') &&
@@ -321,6 +332,11 @@ export function Wallet(props: WalletProps) {
         waffoPayMethods={topupInfo?.waffo_pay_methods}
         onWaffoMethodSelect={handleWaffoMethodSelect}
         enableWaffoPancakeTopup={topupInfo?.enable_waffo_pancake_topup}
+        purchaseGifts={
+          purchaseGiftsEnabled && (
+            <PurchaseGiftOfferList offers={purchaseGiftOffers} kind='topup' />
+          )
+        }
       />
     </div>
   )
@@ -331,6 +347,18 @@ export function Wallet(props: WalletProps) {
       onAvailabilityChange={handleSubscriptionAvailabilityChange}
       userQuota={user?.quota}
       onPurchaseSuccess={fetchUser}
+      renderPlanBenefits={
+        purchaseGiftsEnabled
+          ? ({ plan }) => (
+              <PurchaseGiftOfferList
+                offers={purchaseGiftOffers}
+                kind='subscription'
+                planId={plan.id}
+                planTitle={plan.title}
+              />
+            )
+          : undefined
+      }
     />
   )
   const referrals = (
@@ -347,13 +375,16 @@ export function Wallet(props: WalletProps) {
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
-        {!!kinds.length && (
+        {(showPurchaseGiftCodes || kinds.length > 0) && (
           <SectionPageLayout.Actions>
-            <RewardsCenter
-              key={kinds.join()}
-              kinds={kinds}
-              onRefresh={fetchUser}
-            />
+            {showPurchaseGiftCodes && <PurchaseGiftCodesCenter />}
+            {!!kinds.length && (
+              <RewardsCenter
+                key={kinds.join()}
+                kinds={kinds}
+                onRefresh={fetchUser}
+              />
+            )}
           </SectionPageLayout.Actions>
         )}
         <SectionPageLayout.Content>

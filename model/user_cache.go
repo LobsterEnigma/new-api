@@ -83,7 +83,11 @@ func populateUserCache(user User) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-	return writeUserCache(user.ToBaseUser(), true)
+	if err := writeUserCache(user.ToBaseUser(), true); err != nil {
+		return err
+	}
+	markWalletQuotaExpiryCache(user.Id, user.WalletQuotaExpiryTracked)
+	return nil
 }
 
 // updateUserCache refreshes non-quota user cache fields.

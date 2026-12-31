@@ -49,6 +49,12 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 	nullTaskIds := make([]int, 0)
 	for _, task := range tasks {
 		if task.MjId == "" {
+			if task.WalletQuotaReservationID != "" {
+				if failMidjourneyWalletTask(ctx, task, "Failed to query the upstream task status") {
+					summary.NullTasksFailed++
+				}
+				continue
+			}
 			// 统计失败的未完成任务
 			nullTaskIds = append(nullTaskIds, task.Id)
 			continue
@@ -57,7 +63,7 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], task.MjId)
 	}
 	if len(nullTaskIds) > 0 {
-		summary.NullTasksFailed = len(nullTaskIds)
+		summary.NullTasksFailed += len(nullTaskIds)
 		err := model.MjBulkUpdateByTaskIds(nullTaskIds, map[string]any{
 			"status":   "FAILURE",
 			"progress": "100%",
@@ -90,13 +96,20 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		midjourneyChannel, err := model.CacheGetChannel(channelId)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("CacheGetChannel: %v", err))
-			err := model.MjBulkUpdate(taskIds, map[string]any{
-				"fail_reason": "Failed to get the channel information. Please contact the administrator",
-				"status":      "FAILURE",
-				"progress":    "100%",
-			})
-			if err != nil {
-				logger.LogInfo(ctx, common.LogText("UpdateMidjourneyTask error: %v", err))
+			const reason = "Failed to get the channel information. Please contact the administrator"
+			legacyIDs := make([]int, 0, len(taskIds))
+			for _, taskID := range taskIds {
+				task := taskM[taskID]
+				if task.WalletQuotaReservationID == "" {
+					legacyIDs = append(legacyIDs, task.Id)
+				} else {
+					failMidjourneyWalletTask(ctx, task, reason)
+				}
+			}
+			if len(legacyIDs) > 0 {
+				if err := model.MjBulkUpdateByTaskIds(legacyIDs, map[string]any{"fail_reason": reason, "status": "FAILURE", "progress": "100%"}); err != nil {
+					logger.LogInfo(ctx, common.LogText("UpdateMidjourneyTask error: %v", err))
+				}
 			}
 			continue
 		}
@@ -209,6 +222,12 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 					shouldReturnQuota = true
 				}
 			}
+			if task.WalletQuotaReservationID != "" && task.Progress == "100%" {
+				if _, err := service.CompleteMidjourneyWalletTask(task, preStatus, shouldReturnQuota, "Composition failed"); err != nil {
+					logger.LogError(ctx, common.LogText("UpdateMidjourneyTask task error: %s", err.Error()))
+				}
+				continue
+			}
 			won, err := task.UpdateWithStatus(preStatus)
 			if err != nil {
 				logger.LogError(ctx, common.LogText("UpdateMidjourneyTask task error: %s", err.Error()))
@@ -221,6 +240,18 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		report(totalChannels, totalChannels)
 	}
 	return summary
+}
+
+func failMidjourneyWalletTask(ctx context.Context, task *model.Midjourney, reason string) bool {
+	fromStatus := task.Status
+	task.Status = "FAILURE"
+	task.Progress = "100%"
+	task.FailReason = reason
+	won, err := service.CompleteMidjourneyWalletTask(task, fromStatus, true, reason)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("UpdateMidjourneyTask task error: %s", err.Error()))
+	}
+	return won
 }
 
 func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto) bool {

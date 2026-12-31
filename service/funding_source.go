@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -33,22 +35,67 @@ type FundingSource interface {
 var ErrInsufficientWalletQuota = errors.New("wallet quota insufficient")
 
 type WalletFunding struct {
-	userId   int
-	consumed int // 实际预扣的用户额度
+	userId         int
+	consumed       int // 实际预扣的用户额度
+	reservationID  string
+	expiryTracked  bool
+	taskSubmission *walletTaskSubmission
+}
+
+type walletTaskSubmission struct {
+	ctx             context.Context
+	task            *model.Task
+	keepReservation bool
+	omitColumns     []string
 }
 
 func (w *WalletFunding) Source() string { return BillingSourceWallet }
 
 func (w *WalletFunding) PreConsume(amount int) error {
+	return w.reserve(amount, true)
+}
+
+func (w *WalletFunding) PreConsumeAllowDebt(amount int) error {
+	return w.reserve(amount, false)
+}
+
+func (w *WalletFunding) reserve(amount int, requireAvailable bool) error {
 	if amount <= 0 {
 		return nil
 	}
-	reserved, err := model.TryReserveUserQuota(w.userId, amount)
-	if err != nil {
-		return err
+	if !w.expiryTracked {
+		tracked, err := model.WalletQuotaExpiryApplies(w.userId)
+		if err != nil {
+			return err
+		}
+		w.expiryTracked = tracked
 	}
-	if !reserved {
-		return ErrInsufficientWalletQuota
+	if w.expiryTracked {
+		if w.reservationID == "" {
+			w.reservationID = common.GetUUID()
+		}
+		reserved, err := model.ReserveWalletQuotaWithExpiry(w.userId, w.reservationID, amount, requireAvailable)
+		if err != nil {
+			return err
+		}
+		if !reserved {
+			return ErrInsufficientWalletQuota
+		}
+		w.consumed += amount
+		return nil
+	}
+	if requireAvailable {
+		reserved, err := model.TryReserveUserQuota(w.userId, amount)
+		if err != nil {
+			return err
+		}
+		if !reserved {
+			return ErrInsufficientWalletQuota
+		}
+	} else {
+		if err := model.DecreaseUserQuota(w.userId, amount, false); err != nil {
+			return err
+		}
 	}
 	// 发送前补扣会再次预扣，累加后退款才能退回全部预扣。
 	w.consumed += amount
@@ -56,6 +103,19 @@ func (w *WalletFunding) PreConsume(amount int) error {
 }
 
 func (w *WalletFunding) Settle(delta int, token *model.SettlementToken) error {
+	if w.expiryTracked {
+		var err error
+		if submission := w.taskSubmission; submission != nil {
+			err = submission.task.InsertWithWalletSettlement(submission.ctx, delta, token, submission.keepReservation, submission.omitColumns...)
+		} else {
+			err = model.SettleWalletQuotaWithReservation(w.userId, delta, token, w.reservationID, false)
+		}
+		if err != nil {
+			return err
+		}
+		w.expiryTracked = false
+		return nil
+	}
 	return model.SettleWalletQuota(w.userId, delta, token)
 }
 
@@ -63,9 +123,41 @@ func (w *WalletFunding) Refund() error {
 	if w.consumed <= 0 {
 		return nil
 	}
+	if w.expiryTracked {
+		if err := model.SettleWalletQuotaWithReservation(w.userId, -w.consumed, nil, w.reservationID, false); err != nil {
+			return err
+		}
+		w.expiryTracked = false
+		return nil
+	}
 	// IncreaseUserQuota 是 quota += N 的非幂等操作，不能重试，否则会多退额度。
 	// 订阅的 RefundSubscriptionPreConsume 有 requestId 幂等保护所以可以重试。
 	return model.IncreaseUserQuota(w.userId, w.consumed, false)
+}
+
+func (w *WalletFunding) Finalize() error {
+	if !w.expiryTracked {
+		return nil
+	}
+	return w.Settle(0, nil)
+}
+
+func (w *WalletFunding) RollbackPreConsume(amount int) error {
+	if amount <= 0 || w.consumed < amount {
+		return nil
+	}
+	if w.expiryTracked {
+		if err := model.SettleWalletQuotaWithReservation(w.userId, -amount, nil, w.reservationID, true); err != nil {
+			return err
+		}
+		w.consumed -= amount
+		return nil
+	}
+	if err := model.IncreaseUserQuota(w.userId, amount, false); err != nil {
+		return err
+	}
+	w.consumed -= amount
+	return nil
 }
 
 // ---------------------------------------------------------------------------

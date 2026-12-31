@@ -285,6 +285,11 @@ func TestRejectedWalletReservationPreservesConcurrentBatchDebit(t *testing.T) {
 
 	// The batch writer shares the same live counter. Its debit lands
 	// between our Redis reservation and the failed conditional UPDATE.
+	// Skip GORM's implicit transaction for this one atomic UPDATE so the
+	// simulated writer can read through the fixture's single connection.
+	previous := DB
+	DB = DB.Session(&gorm.Session{SkipDefaultTransaction: true})
+	t.Cleanup(func() { DB = previous })
 	const callback = "test:batch_settlement_during_reservation"
 	updates := DB.Callback().Update()
 	require.NoError(t, updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {

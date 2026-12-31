@@ -89,6 +89,14 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		return errors.New("cannot change quota during settlement retry")
 	}
 	if delta == 0 {
+		if funding, ok := s.funding.(*WalletFunding); ok {
+			if err := funding.Finalize(); err != nil {
+				if errors.Is(err, model.ErrSettlementCommitUnknown) {
+					s.commitErr = err
+				}
+				return err
+			}
+		}
 		s.settled = true
 		return nil
 	}
@@ -96,6 +104,10 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	if err := s.funding.Settle(delta, settlementToken(s.relayInfo)); err != nil {
 		if errors.Is(err, model.ErrSettlementCommitUnknown) {
 			s.commitErr = err
+		} else if wallet, ok := s.funding.(*WalletFunding); ok && wallet.taskSubmission != nil {
+			// Wallet task insertion rolled back with funding. The request
+			// can refund the original reservation or settle a delivered stream.
+			s.settlementDelta = 0
 		}
 		return err
 	}
@@ -104,6 +116,46 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	}
 	s.settled = true
 	return nil
+}
+
+// BindWalletTaskSubmission makes settlement persist the task in the same
+// transaction. An asynchronous task retains the reservation for polling.
+func BindWalletTaskSubmission(ctx context.Context, billing relaycommon.BillingSettler, task *model.Task, keepReservation bool, omitColumns ...string) bool {
+	session, ok := billing.(*BillingSession)
+	if !ok {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	funding, ok := session.funding.(*WalletFunding)
+	if !ok || !funding.expiryTracked {
+		return false
+	}
+	if funding.reservationID == "" {
+		if !keepReservation {
+			return false
+		}
+		// A zero-cost submission needs no reservation rows yet. Keep its
+		// identity so a later positive final cost can settle atomically.
+		funding.reservationID = common.GetUUID()
+	}
+	task.PrivateData.WalletQuotaReservationID = funding.reservationID
+	funding.taskSubmission = &walletTaskSubmission{ctx: ctx, task: task, keepReservation: keepReservation, omitColumns: omitColumns}
+	return true
+}
+
+// ReleaseTaskWalletReservation closes the reservation at submission settlement
+// when a streamed result was delivered but the task row could not be saved.
+func ReleaseTaskWalletReservation(billing relaycommon.BillingSettler) {
+	session, ok := billing.(*BillingSession)
+	if !ok {
+		return
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if funding, ok := session.funding.(*WalletFunding); ok {
+		funding.taskSubmission = nil
+	}
 }
 
 // Refund 退还所有预扣费，幂等安全，异步执行。
@@ -190,7 +242,7 @@ func (s *BillingSession) NeedsRefund() bool {
 }
 
 func (s *BillingSession) needsRefundLocked() bool {
-	if s.settled || s.refunded || s.settlementDelta != 0 || s.relayInfo.RealtimeCommitUnknown {
+	if s.settled || s.refunded || s.settlementDelta != 0 || s.commitErr != nil || s.relayInfo.RealtimeCommitUnknown {
 		return false
 	}
 	if s.tokenConsumed > 0 {
@@ -332,10 +384,9 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 		// 全额无条件扣减，余额不足的部分记为欠费（余额可为负），不中断请求，
 		// 保证日志记录的预扣额度与用户余额的实际变动始终对账一致。
 		// DecreaseUserQuota 仅在数据库错误时失败。
-		if err := model.DecreaseUserQuota(funding.userId, delta, false); err != nil {
+		if err := funding.PreConsumeAllowDebt(delta); err != nil {
 			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 		}
-		funding.consumed += delta
 		return nil
 	case *SubscriptionFunding:
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, int64(delta)); err != nil {
@@ -356,10 +407,8 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 func (s *BillingSession) rollbackFundingReserve(delta int) {
 	switch funding := s.funding.(type) {
 	case *WalletFunding:
-		if err := model.IncreaseUserQuota(funding.userId, delta, false); err != nil {
+		if err := funding.RollbackPreConsume(delta); err != nil {
 			common.SysLog(common.LogText("error rolling back wallet funding reserve: %s", err.Error()))
-		} else {
-			funding.consumed -= delta
 		}
 	case *SubscriptionFunding:
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, -int64(delta)); err != nil {
@@ -402,7 +451,8 @@ func (s *BillingSession) shouldTrust(c *gin.Context) bool {
 
 	switch s.funding.Source() {
 	case BillingSourceWallet:
-		return float64(s.relayInfo.UserQuota) > trustQuota
+		funding, ok := s.funding.(*WalletFunding)
+		return ok && !funding.expiryTracked && float64(s.relayInfo.UserQuota) > trustQuota
 	case BillingSourceSubscription:
 		// 订阅不能启用信任旁路。原因：
 		// 1. PreConsumeUserSubscription 要求 amount>0 来创建预扣记录并锁定订阅
@@ -503,10 +553,15 @@ func newBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
 		relayInfo.UserQuota = userQuota
+		funding := &WalletFunding{userId: relayInfo.UserId}
+		funding.expiryTracked, err = model.WalletQuotaExpiryApplies(relayInfo.UserId)
+		if err != nil {
+			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+		}
 
 		session := &BillingSession{
 			relayInfo: relayInfo,
-			funding:   &WalletFunding{userId: relayInfo.UserId},
+			funding:   funding,
 			lang:      i18n.StatedLang(c),
 		}
 		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {

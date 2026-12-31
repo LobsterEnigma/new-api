@@ -48,6 +48,7 @@ type Props = {
   isCurrent: (record: UserSubscriptionRecord) => boolean
   remainingDays: (record: UserSubscriptionRecord) => number
   onBuy: (plan: PlanRecord) => void
+  renderPlanBenefits?: (plan: PlanRecord) => ReactNode
 }
 
 export function Subscriptions(props: Props) {
@@ -321,6 +322,7 @@ export function Subscriptions(props: Props) {
                     </div>
                   )}
                 </dl>
+                {props.renderPlanBenefits?.(p)}
                 <Button
                   className='mt-1 h-9 w-full rounded-lg'
                   disabled={reached}

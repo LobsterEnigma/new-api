@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Gift, ExternalLink, Loader2, Receipt, WalletCards } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -83,6 +83,7 @@ interface RechargeFormCardProps {
   waffoPayMethods?: WaffoPayMethod[]
   onWaffoMethodSelect?: (method: WaffoPayMethod, index: number) => void
   enableWaffoPancakeTopup?: boolean
+  purchaseGifts?: ReactNode
 }
 
 export function RechargeFormCard({
@@ -113,6 +114,7 @@ export function RechargeFormCard({
   waffoPayMethods,
   onWaffoMethodSelect,
   enableWaffoPancakeTopup,
+  purchaseGifts,
 }: RechargeFormCardProps) {
   const { t } = useTranslation()
   const [cleared, setCleared] = useState(false)
@@ -214,6 +216,7 @@ export function RechargeFormCard({
       }
       contentClassName='space-y-4 sm:space-y-6'
     >
+      {hasAnyTopup && purchaseGifts}
       {/* Online Topup Section */}
       {hasAnyTopup ? (
         <div className='space-y-4 sm:space-y-6'>

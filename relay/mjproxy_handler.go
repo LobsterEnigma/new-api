@@ -263,11 +263,11 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	if billingErr != nil {
 		common.SysLog(common.LogText("error consuming Midjourney quota: %s", billingErr.Error()))
 	}
-	err = midjourneyTask.Insert()
-	if err != nil {
+	billingApplied, insertErr, billingErr := service.PersistAndSettleMidjourneyTaskBilling(info, midjourneyTask, billingPrepared)
+	if insertErr != nil {
+		common.SysLog(common.LogText("insert task error: %s", insertErr.Error()))
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
 	}
-	billingApplied, billingErr := service.SettleMidjourneyTaskBilling(info, midjourneyTask, billingPrepared)
 	if billingErr != nil {
 		common.SysLog(common.LogText("error settling Midjourney quota: %s", billingErr.Error()))
 	}
@@ -638,14 +638,14 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	if billingErr != nil {
 		common.SysLog(common.LogText("error consuming Midjourney quota: %s", billingErr.Error()))
 	}
-	err = midjourneyTask.Insert()
-	if err != nil {
+	billingApplied, insertErr, billingErr := service.PersistAndSettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
+	if insertErr != nil {
+		common.SysLog(common.LogText("insert task error: %s", insertErr.Error()))
 		return &dto.MidjourneyResponse{
 			Code:        4,
 			Description: "insert_midjourney_task_failed",
 		}
 	}
-	billingApplied, billingErr := service.SettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
 	if billingErr != nil {
 		common.SysLog(common.LogText("error settling Midjourney quota: %s", billingErr.Error()))
 	}

@@ -1,0 +1,104 @@
+package router
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(
+		&model.UserSession{}, &model.UserAccessToken{}, &model.AuditLog{}, &model.WalletQuotaExpiryPolicy{},
+	))
+	previousOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() { common.OptionMap = previousOptions })
+
+	admin := model.User{Username: "quota-admin", AffCode: "qadmin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
+	member := model.User{Username: "quota-member", AffCode: "qmem", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&admin).Error)
+	require.NoError(t, model.DB.Create(&member).Error)
+	adminSession, err := service.CreateLoginSession(admin.Id, "password", "", "")
+	require.NoError(t, err)
+	memberSession, err := service.CreateLoginSession(member.Id, "password", "", "")
+	require.NoError(t, err)
+
+	adminPAT := model.AccessTokenPrefix + "quota-expiration-test"
+	pat := model.UserAccessToken{UserId: admin.Id, Name: "quota PAT", TokenHash: model.AccessTokenFingerprint(adminPAT)}
+	require.NoError(t, pat.SetScopes([]string{"billing:read", "billing:write"}))
+	require.NoError(t, model.DB.Create(&pat).Error)
+
+	engine := gin.New()
+	SetApiRouter(engine)
+	request := func(method, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/user/quota-expiration", strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
+	}
+
+	validSettings := fmt.Sprintf(`{"default_days":30,"overrides":[{"user_id":%d,"days":0}]}`, member.Id)
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		for _, denial := range []struct {
+			token  string
+			status int
+			code   string
+		}{
+			{"", http.StatusUnauthorized, "AUTH_UNAUTHORIZED"},
+			{memberSession.AccessToken, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE"},
+			{adminPAT, http.StatusForbidden, "AUTH_SESSION_REQUIRED"},
+			{adminSession.AccessToken, http.StatusNotFound, "Plugin is disabled"},
+		} {
+			w := request(method, denial.token, validSettings)
+			require.Equal(t, denial.status, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), denial.code)
+			assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
+		}
+	}
+
+	common.OptionMap["BusinessPlugins"] = `[{"id":"quota-expiration","version":1,"enabled":true}]`
+	assertSettings := func(w *httptest.ResponseRecorder, expected string) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var result struct {
+			Success bool              `json:"success"`
+			Data    common.RawMessage `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+		require.True(t, result.Success, w.Body.String())
+		assert.JSONEq(t, expected, string(result.Data))
+	}
+	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), `{"default_days":0,"overrides":[]}`)
+	settings := fmt.Sprintf(`{"default_days":30,"overrides":[{"user_id":%d,"days":0,"username":"quota-member"}]}`, member.Id)
+	assertSettings(request(http.MethodPut, adminSession.AccessToken, validSettings), settings)
+
+	for _, invalid := range []string{
+		`{"overrides":[]}`,
+		`{"default_days":0}`,
+		`{"default_days":36501,"overrides":[]}`,
+		`{"default_days":0,"overrides":[{"user_id":999999,"days":7}]}`,
+		fmt.Sprintf(`{"default_days":0,"overrides":[{"user_id":%d}]}`, member.Id),
+		fmt.Sprintf(`{"default_days":0,"overrides":[{"user_id":%d,"days":1},{"user_id":%d,"days":2}]}`, member.Id, member.Id),
+	} {
+		w := request(http.MethodPut, adminSession.AccessToken, invalid)
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	}
+	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), settings)
+
+	require.NoError(t, model.DB.Delete(&member).Error)
+	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), `{"default_days":30,"overrides":[]}`)
+}

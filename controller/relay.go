@@ -828,16 +828,31 @@ func executeTaskSubmissionWith(
 			logger.LogWarn(c, common.LogText("task plugin route %s %s declares retainResult: false but returned an asynchronous result; retaining task %s", pinned.Route.Method, pinned.Route.Path, task.TaskID))
 		}
 	}
-	// An inline success, or a fast poller, can finish before SettleBilling.
+	// Legacy funding uses a submission hold for reward accounting. A wallet
+	// reservation can publish the row and its submission charge together.
 	task.SubmissionPending = task.Status != model.TaskStatusFailure
 	diagnostics.insertStart(task)
-	if insertErr := task.InsertWithContext(c.Request.Context(), insertOmits...); insertErr != nil {
+	atomicWallet := service.BindWalletTaskSubmission(c.Request.Context(), relayInfo.Billing, task, !immediateTerminal, insertOmits...)
+	var insertErr error
+	if atomicWallet {
+		diagnostics.settleStart(task, result.Quota)
+		insertErr = service.SettleBilling(c, relayInfo, result.Quota)
+	} else {
+		insertErr = task.InsertWithContext(c.Request.Context(), insertOmits...)
+	}
+	if insertErr != nil {
 		common.SysError(common.LogText("insert task error: %s", insertErr.Error()))
-		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
-		diagnostics.failed("insert", "database_error", taskErr, false)
+		if atomicWallet {
+			taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task and settle wallet billing"), "task_billing_settlement_failed", http.StatusInternalServerError)
+			diagnostics.failed("settle", "billing_error", taskErr, false)
+		} else {
+			taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
+			diagnostics.failed("insert", "database_error", taskErr, false)
+		}
 		// The client of a relayed event stream already holds the vendor's
 		// work, so it is settled and logged without a task row.
-		if c.Writer.Written() {
+		if c.Writer.Written() && !errors.Is(insertErr, model.ErrSettlementCommitUnknown) {
+			service.ReleaseTaskWalletReservation(relayInfo.Billing)
 			if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
 				common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 				return nil, taskErr
@@ -854,17 +869,18 @@ func executeTaskSubmissionWith(
 	}
 	stage = "settle"
 	diagnostics.durable(task)
-	diagnostics.settleStart(task, result.Quota)
-
-	if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
-		common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
-		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to settle task billing"), "task_billing_settlement_failed", http.StatusInternalServerError)
-		diagnostics.failed("settle", "billing_error", taskErr, true)
-		return nil, taskErr
-	}
-	if task.SubmissionPending {
-		if err := task.ConfirmSubmissionFunding(); err != nil {
-			logger.LogError(c, common.LogText("failed to write back the settled task quota, task %s: %s", task.TaskID, err.Error()))
+	if !atomicWallet {
+		diagnostics.settleStart(task, result.Quota)
+		if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
+			common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
+			taskErr = service.TaskErrorWrapperLocal(errors.New("failed to settle task billing"), "task_billing_settlement_failed", http.StatusInternalServerError)
+			diagnostics.failed("settle", "billing_error", taskErr, true)
+			return nil, taskErr
+		}
+		if task.SubmissionPending {
+			if err := task.ConfirmSubmissionFunding(); err != nil {
+				logger.LogError(c, common.LogText("failed to write back the settled task quota, task %s: %s", task.TaskID, err.Error()))
+			}
 		}
 	}
 	perfmetrics.RecordImmediateTaskResult(relayInfo, result.Immediate)

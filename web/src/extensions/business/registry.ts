@@ -23,6 +23,8 @@ const regularPluginIds = [
   ...campaignKinds,
   'subscription-enhancer',
   'topup-history',
+  'quota-expiration',
+  'purchase-gifts',
 ] as const
 export const pluginIds = [...regularPluginIds, 'maintenance-mode'] as const
 

@@ -118,6 +118,17 @@ func sweepTimedOutTasks(ctx context.Context) {
 		task.Status = model.TaskStatusFailure
 		task.Progress = "100%"
 		task.FinishTime = now
+		if task.PrivateData.WalletQuotaReservationID != "" {
+			task.FailReason = reason
+			won, err := completeWalletReservationTask(ctx, nil, task, oldStatus, relaycommon.FailTaskInfo(reason))
+			if err != nil {
+				logger.LogError(ctx, common.LogText("failed to settle timed out wallet task %s: %v", task.TaskID, err))
+			}
+			if won {
+				timedOutCount++
+			}
+			continue
+		}
 		if isLegacy {
 			task.FailReason = legacyReason
 			// 旧系统任务明确不退款，随终态 CAS 一并清掉 quota，
@@ -200,6 +211,14 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		for _, task := range tasks {
 			upstreamID := task.GetUpstreamTaskID()
 			if upstreamID == "" {
+				if task.PrivateData.WalletQuotaReservationID != "" {
+					if err := failTaskFromPoll(ctx, nil, task, task.Status, "Failed to query the upstream task status"); err != nil {
+						logger.LogError(ctx, common.LogText("Fix null task_id task error: %v", err))
+					} else if task.PrivateData.WalletQuotaReservationID == "" {
+						summary.NullTasksFailed++
+					}
+					continue
+				}
 				// 统计失败的未完成任务
 				nullTaskIds = append(nullTaskIds, task.ID)
 				nullTasks = append(nullTasks, task)
@@ -279,22 +298,9 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	ch, err := model.CacheGetChannel(channelId)
 	if err != nil {
 		common.SysLog(common.LogText("CacheGetChannel: %v", err))
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		err = model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": "Failed to get the channel information. Please contact the administrator",
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
+		err = failTasksWithUnavailableChannel(ctx, taskIds, taskM)
 		if err != nil {
 			common.SysLog(common.LogText("UpdateSunoTask error: %v", err))
-		} else {
-			reportFailedTasks(bulkFailedTasks(taskIds, taskM), "Failed to get the channel information. Please contact the administrator")
 		}
 		return err
 	}
@@ -442,17 +448,15 @@ func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channel
 			task.PrivateData.ResultURL = responseItem.TaskInfo.Url
 		}
 
-		won, updateErr := task.UpdateWithStatus(snap.Status)
+		if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+			if err := completeTaskPoll(ctx, adaptor, task, snap.Status, &responseItem.TaskInfo); err != nil {
+				common.SysLog(common.LogText("UpdateSunoTask task error: %s", err.Error()))
+			}
+			continue
+		}
+		_, updateErr := task.UpdateWithStatus(snap.Status)
 		if updateErr != nil {
 			common.SysLog(common.LogText("UpdateSunoTask task error: %s", updateErr.Error()))
-			continue
-		}
-		if !won {
-			logger.LogWarn(ctx, common.LogText("Batch task %s already transitioned by another process, skip billing", task.TaskID))
-			continue
-		}
-		if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
-			finalizeTerminalTask(ctx, adaptor, task, &responseItem.TaskInfo)
 		}
 	}
 	return nil
@@ -499,22 +503,9 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		errUpdate := model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": "Failed to get the channel information. Please contact the administrator",
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
+		errUpdate := failTasksWithUnavailableChannel(ctx, taskIds, taskM)
 		if errUpdate != nil {
 			common.SysLog(common.LogText("UpdateVideoTask error: %v", errUpdate))
-		} else {
-			reportFailedTasks(bulkFailedTasks(taskIds, taskM), "Failed to get the channel information. Please contact the administrator")
 		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
@@ -680,13 +671,8 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 
 	if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
-		won, err := task.UpdateWithStatus(snap.Status)
-		if err != nil {
+		if err := completeTaskPoll(ctx, adaptor, task, snap.Status, taskResult); err != nil {
 			logger.LogError(ctx, common.LogText("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))
-		} else if !won {
-			logger.LogWarn(ctx, common.LogText("Task %s CAS lost or no-op update, skip billing", task.TaskID))
-		} else {
-			finalizeTerminalTask(ctx, adaptor, task, taskResult)
 		}
 	} else if !snap.Equal(task.Snapshot()) {
 		if _, err := task.UpdateWithStatus(snap.Status); err != nil {
@@ -698,6 +684,54 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 
 	return nil
+}
+
+func completeTaskPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, fromStatus model.TaskStatus, result *relaycommon.TaskInfo) error {
+	if fromStatus == model.TaskStatusSuccess || fromStatus == model.TaskStatusFailure {
+		// Terminal refreshes may update the result, never run settlement again.
+		_, err := task.UpdateWithStatus(fromStatus)
+		return err
+	}
+	if task.PrivateData.WalletQuotaReservationID != "" {
+		_, err := completeWalletReservationTask(ctx, adaptor, task, fromStatus, result)
+		return err
+	}
+	won, err := task.UpdateWithStatus(fromStatus)
+	if won {
+		finalizeTerminalTask(ctx, adaptor, task, result)
+	}
+	return err
+}
+
+func completeWalletReservationTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, fromStatus model.TaskStatus, result *relaycommon.TaskInfo) (bool, error) {
+	if task.SubmissionPending {
+		return false, nil
+	}
+	previousQuota := task.Quota
+	actualQuota := previousQuota
+	var charge *taskCompletionCharge
+	if adaptor != nil {
+		charge = calculateTaskCompletionCharge(ctx, adaptor, task, result)
+	}
+	if charge != nil {
+		actualQuota = charge.quota
+	} else if task.Status == model.TaskStatusFailure {
+		actualQuota = 0
+	}
+	won, err := task.SettleTaskWalletQuota(fromStatus, actualQuota)
+	if err != nil || !won {
+		return false, err
+	}
+	perfmetrics.RecordTaskResult(task, result)
+	if actualQuota != previousQuota {
+		if charge == nil {
+			recordTaskRefund(task, previousQuota, task.FailReason)
+		} else {
+			recordTaskQuotaDifference(task, previousQuota, actualQuota, charge.reason, charge.clamp)
+		}
+	}
+	reportFinalTask(task)
+	return true, nil
 }
 
 // finalizeTerminalTask 终态统一收尾（状态 CAS 赢家调用，恰好一次）：采样 + 结算 + 失败兜底退款。
@@ -714,13 +748,30 @@ func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task 
 	reportFinalTask(task)
 }
 
-// bulkFailedTasks are the tasks of upstream ids a bulk update failed.
-func bulkFailedTasks(upstreamIDs []string, tasks map[string]*model.Task) []*model.Task {
-	failed := make([]*model.Task, 0, len(upstreamIDs))
+func failTasksWithUnavailableChannel(ctx context.Context, upstreamIDs []string, tasks map[string]*model.Task) error {
+	const reason = "Failed to get the channel information. Please contact the administrator"
+	var legacyTasks []*model.Task
+	var legacyIDs []int64
+	var err error
 	for _, upstreamID := range upstreamIDs {
-		failed = append(failed, tasks[upstreamID])
+		task := tasks[upstreamID]
+		if task == nil {
+			continue
+		}
+		if task.PrivateData.WalletQuotaReservationID != "" {
+			err = errors.Join(err, failTaskFromPoll(ctx, nil, task, task.Status, reason))
+			continue
+		}
+		legacyTasks = append(legacyTasks, task)
+		legacyIDs = append(legacyIDs, task.ID)
 	}
-	return failed
+	if updateErr := model.TaskBulkUpdateByID(legacyIDs, map[string]any{
+		"fail_reason": reason, "status": model.TaskStatusFailure, "progress": taskcommon.ProgressComplete,
+	}); updateErr != nil {
+		return errors.Join(err, updateErr)
+	}
+	reportFailedTasks(legacyTasks, reason)
+	return err
 }
 
 func redactVideoResponseBody(body []byte) []byte {
@@ -772,46 +823,53 @@ func truncateBase64(s string) string {
 //
 // 表达式求值失败会保留预扣额度，因此也视为已接管，避免错误全退。
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) bool {
+	charge := calculateTaskCompletionCharge(ctx, adaptor, task, taskResult)
+	if charge == nil {
+		return false
+	}
+	if charge.reason == nil {
+		if task.BillingPending {
+			commitTaskQuota(ctx, task)
+		}
+	} else {
+		RecalculateTaskQuota(ctx, task, charge.quota, charge.reason, charge.clamp)
+	}
+	return true
+}
+
+func calculateTaskCompletionCharge(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) *taskCompletionCharge {
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
 		// 用量表达式结算只适用于成功任务；失败任务由调用方全额退款。
 		if task.Status == model.TaskStatusFailure {
-			return false
+			return nil
 		}
 		result, usageFacts, err := EvaluateTaskCompletionUsage(bc.TieredSnapshot, taskResult.UsageFacts)
 		if err != nil {
 			logger.LogWarn(ctx, common.LogText("task %s expression settlement failed, keeping the pre-consumed quota: %v", task.TaskID, err))
-			if task.BillingPending {
-				commitTaskQuota(ctx, task)
-			}
-			return true
+			return &taskCompletionCharge{quota: task.Quota}
 		}
 		if result.Clamp != nil {
 			logger.LogWarn(ctx, common.LogText("task %s expression settlement quota was clamped: %+v", task.TaskID, result.Clamp))
 		}
 		bc.TieredSnapshot.UsageFacts = usageFacts
 		bc.TieredSnapshot.EstimatedTier = result.MatchedTier
-		RecalculateTaskQuota(ctx, task, result.ActualQuotaAfterGroup, common.NewMessage("Settled by the task usage expression"), result.Clamp)
-		return true
+		return &taskCompletionCharge{quota: result.ActualQuotaAfterGroup, reason: common.NewMessage("Settled by the task usage expression"), clamp: result.Clamp}
 	}
 	// 按次计费的成功任务保持预扣；失败任务由调用方全额退款。
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		logger.LogInfo(ctx, common.LogText("task %s is billed per request, skipping difference settlement", task.TaskID))
-		return false
+		return nil
 	}
 	// 优先让 adaptor 决定最终额度。
 	if actualQuota := adaptor.AdjustBillingOnComplete(task, taskResult); actualQuota > 0 {
-		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("Adjusted by the channel adaptor"))
-		return true
+		return &taskCompletionCharge{quota: actualQuota, reason: common.NewMessage("Adjusted by the channel adaptor")}
 	}
 	// 回退到 token 重算。
 	tokens := taskResult.TotalTokens
 	if tokens == 0 && taskResult.CompletionTokens > 0 {
 		tokens = taskResult.CompletionTokens
 	}
-	if tokens > 0 {
-		return RecalculateTaskQuotaByTokens(ctx, task, tokens)
-	}
-	return false
+	return taskChargeFromTokens(task, tokens)
 }
 
 func classifyPollHTTP(statusCode int) string {
@@ -906,15 +964,7 @@ func failTaskFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *mod
 		task.FinishTime = now
 	}
 	task.FailReason = reason
-	won, err := task.UpdateWithStatus(fromStatus)
-	if err != nil {
-		return err
-	}
-	if !won {
-		return nil
-	}
-	finalizeTerminalTask(ctx, adaptor, task, relaycommon.FailTaskInfo(reason))
-	return nil
+	return completeTaskPoll(ctx, adaptor, task, fromStatus, relaycommon.FailTaskInfo(reason))
 }
 
 func failTasksFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, tasks []*model.Task, reason string) error {

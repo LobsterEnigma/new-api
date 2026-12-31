@@ -30,7 +30,7 @@ func CovertMjpActionToModelName(mjAction string) string {
 	return modelName
 }
 
-// PrepareMidjourneyTaskBilling sets the durable refund marker before the task is inserted.
+// PrepareMidjourneyTaskBilling identifies the task charge before insertion.
 func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, quota int, shouldBill bool) (bool, error) {
 	if task == nil {
 		return false, errors.New("Midjourney task is nil")
@@ -39,6 +39,7 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 	task.TokenId = 0
 	task.BillingChannelId = 0
 	task.BillingGroup = nil
+	task.WalletQuotaReservationID = ""
 	if !shouldBill {
 		return false, nil
 	}
@@ -59,6 +60,33 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 		task.BillingChannelId = relayInfo.ChannelId
 	}
 	return true, nil
+}
+
+// PersistAndSettleMidjourneyTaskBilling uses the same transaction to publish a
+// tracked task and its credit allocation. Other tasks retain legacy billing.
+func PersistAndSettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, prepared bool) (billed bool, insertErr, billingErr error) {
+	if prepared && task.Quota > 0 {
+		tracked, err := model.WalletQuotaExpiryApplies(task.UserId)
+		if err != nil {
+			return false, err, nil
+		}
+		if tracked {
+			var token *model.SettlementToken
+			if !relayInfo.IsPlayground {
+				token = &model.SettlementToken{ID: relayInfo.TokenId, Key: relayInfo.TokenKey}
+			}
+			if err := task.InsertWithWalletSettlement(token); err != nil {
+				return false, err, nil
+			}
+			checkAndSendQuotaNotify(relayInfo)
+			return true, nil, nil
+		}
+	}
+	if err := task.Insert(); err != nil {
+		return false, err, nil
+	}
+	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
+	return billed, nil, err
 }
 
 // SettleMidjourneyTaskBilling charges a persisted legacy task and records the applied stages.
@@ -103,6 +131,17 @@ func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.M
 	return true, billingErr
 }
 
+// CompleteMidjourneyWalletTask is used by every terminal polling path for
+// tasks with an expiring credit reservation.
+func CompleteMidjourneyWalletTask(task *model.Midjourney, fromStatus string, refund bool, reason string) (bool, error) {
+	quota := task.Quota
+	won, err := task.CompleteWalletSettlement(fromStatus, refund)
+	if won && refund {
+		recordMidjourneyRefund(task, quota, reason)
+	}
+	return won, err
+}
+
 // RefundMidjourneyQuota reverses every accounting element recorded for a billed legacy task.
 func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason string) bool {
 	quota := task.Quota
@@ -110,6 +149,9 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		return true
 	}
 
+	if task.WalletQuotaReservationID != "" {
+		return false // Tracked tasks must publish their terminal status with the refund.
+	}
 	if err := model.IncreaseUserQuota(task.UserId, quota, false); err != nil {
 		logger.LogWarn(ctx, common.LogText("failed to refund Midjourney user quota, task %s: %s", task.MjId, err.Error()))
 		return false
@@ -123,7 +165,15 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 			}
 		}
 	}
+	recordMidjourneyRefund(task, quota, reason)
+	task.Quota = 0
+	if err := task.UpdateBillingState(); err != nil {
+		logger.LogError(ctx, common.LogText("Midjourney refund succeeded but clearing the quota failed, task %s: %s", task.MjId, err.Error()))
+	}
+	return true
+}
 
+func recordMidjourneyRefund(task *model.Midjourney, quota int, reason string) {
 	billingChannelId := task.GetBillingChannelId()
 	var billingGroup string
 	if task.BillingGroup != nil {
@@ -145,11 +195,6 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		Other:     other,
 	})
 
-	task.Quota = 0
-	if err := task.UpdateBillingState(); err != nil {
-		logger.LogError(ctx, common.LogText("Midjourney refund succeeded but clearing the quota failed, task %s: %s", task.MjId, err.Error()))
-	}
-	return true
 }
 
 func GetMjRequestModel(relayMode int, midjRequest *dto.MidjourneyRequest) (string, *dto.MidjourneyResponse, bool) {

@@ -1,0 +1,122 @@
+package controller
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+type walletQuotaExpirationOverride struct {
+	model.WalletQuotaExpiryPolicy
+	Username string `json:"username"`
+}
+
+type walletQuotaExpirationSettings struct {
+	DefaultDays int                             `json:"default_days"`
+	Overrides   []walletQuotaExpirationOverride `json:"overrides"`
+}
+
+func businessPluginEnabled(id string) bool {
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap[business.OptionKey]
+	common.OptionMapRWMutex.RUnlock()
+	registry, err := business.Parse(raw)
+	return err == nil && registry.Enabled(id)
+}
+
+func walletQuotaExpirationAvailable(c *gin.Context) bool {
+	if businessPluginEnabled(business.QuotaExpiration) {
+		return true
+	}
+	common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Plugin is disabled"))
+	return false
+}
+
+// readWalletQuotaExpirationSettings assembles the settings from active users.
+// A deleted user's override can no longer apply and is dropped on the next save.
+func readWalletQuotaExpirationSettings(c *gin.Context) {
+	policies, err := model.GetWalletQuotaExpiryPolicies()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	settings := walletQuotaExpirationSettings{Overrides: make([]walletQuotaExpirationOverride, 0, len(policies))}
+	userIDs := make([]int, 0, len(policies))
+	for _, policy := range policies {
+		if policy.UserID == 0 {
+			settings.DefaultDays = policy.Days
+			continue
+		}
+		userIDs = append(userIDs, policy.UserID)
+	}
+	if len(userIDs) != 0 {
+		var users []model.User
+		err = model.DB.WithContext(c.Request.Context()).Select("id", "username").
+			Where("id IN ?", userIDs).Find(&users).Error
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		usernames := make(map[int]string, len(users))
+		for _, user := range users {
+			usernames[user.Id] = user.Username
+		}
+		for _, policy := range policies {
+			if username, ok := usernames[policy.UserID]; ok {
+				settings.Overrides = append(settings.Overrides, walletQuotaExpirationOverride{
+					WalletQuotaExpiryPolicy: policy,
+					Username:                username,
+				})
+			}
+		}
+	}
+	common.ApiSuccess(c, settings)
+}
+
+func GetWalletQuotaExpiration(c *gin.Context) {
+	if walletQuotaExpirationAvailable(c) {
+		readWalletQuotaExpirationSettings(c)
+	}
+}
+
+func UpdateWalletQuotaExpiration(c *gin.Context) {
+	if !walletQuotaExpirationAvailable(c) {
+		return
+	}
+	var req struct {
+		DefaultDays *int `json:"default_days"`
+		Overrides   []struct {
+			UserID int  `json:"user_id"`
+			Days   *int `json:"days"`
+		} `json:"overrides"`
+	}
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024)
+	if err := common.DecodeJsonBody(body, &req); err != nil || req.DefaultDays == nil || req.Overrides == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+
+	policies := make([]model.WalletQuotaExpiryPolicy, 0, len(req.Overrides))
+	for _, override := range req.Overrides {
+		if override.Days == nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+		policies = append(policies, model.WalletQuotaExpiryPolicy{UserID: override.UserID, Days: *override.Days})
+	}
+	switch err := model.ReplaceWalletQuotaExpiryPolicies(*req.DefaultDays, policies); {
+	case errors.Is(err, model.ErrInvalidWalletQuotaExpiryPolicy):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("User does not exist"))
+	case err != nil:
+		common.ApiError(c, err)
+	default:
+		readWalletQuotaExpirationSettings(c)
+	}
+}

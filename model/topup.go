@@ -20,7 +20,9 @@ type TopUp struct {
 	Amount int64 `json:"amount"`
 	// Exact wallet credit agreed at checkout. NULL keeps pre-upgrade orders
 	// on their original provider-specific conversion.
-	CreditQuota *int `json:"-" gorm:"type:bigint"`
+	CreditQuota    *int  `json:"-" gorm:"type:bigint"`
+	QuotaExpiresAt int64 `json:"quota_expires_at,omitempty" gorm:"bigint;default:0;index"`
+	QuotaRemaining int64 `json:"quota_remaining,omitempty" gorm:"bigint;default:0"`
 	// Only needed for purchases that the legacy integer Amount cannot represent.
 	// This is for display. Settlement always uses CreditQuota for these rows.
 	FractionalUnits *float64 `json:"-"`
@@ -190,6 +192,14 @@ func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[st
 	return ErrTopUpQuotaLimitExceeded
 }
 
+// settlePaidTopUpQuotaTx applies extensions only to genuine payment orders.
+func settlePaidTopUpQuotaTx(tx *gorm.DB, topUp *TopUp, quota int, updates map[string]any) error {
+	if err := creditPaidTopUpQuota(tx, topUp, quota, updates); err != nil {
+		return err
+	}
+	return GrantPurchaseGiftTx(tx, topUp.UserId, PurchaseGiftTopUp, topUp.TradeNo, int64(quota), 0)
+}
+
 func (topUp *TopUp) Update() error {
 	var err error
 	err = DB.Save(topUp).Error
@@ -298,7 +308,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return settlePaidTopUpQuotaTx(tx, topUp, quotaToAdd, nil)
 	})
 	if err != nil {
 		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
@@ -308,6 +318,9 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 	}
 	if alreadyDone {
 		return true, nil
+	}
+	if topUp.QuotaRemaining > 0 {
+		markWalletQuotaExpiryCache(topUp.UserId, true)
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("epay topup"))
 
@@ -361,7 +374,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 		if err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quota, map[string]any{
+		return settlePaidTopUpQuotaTx(tx, topUp, quota, map[string]any{
 			"stripe_customer": customerId,
 		})
 	})
@@ -372,6 +385,9 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	if quota == 0 {
 		// Already fulfilled. Do not repeat the cache credit or the audit log.
 		return nil
+	}
+	if topUp.QuotaRemaining > 0 {
+		markWalletQuotaExpiryCache(topUp.UserId, true)
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("stripe topup"))
 
@@ -558,6 +574,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	var quotaToAdd int
 	var payMoney float64
 	var paymentMethod string
+	var expiryTracked bool
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		topUp := &TopUp{}
@@ -590,13 +607,14 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		// 增加用户额度（立即写库，保持一致性）
-		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+		if err := settlePaidTopUpQuotaTx(tx, topUp, quotaToAdd, nil); err != nil {
 			return err
 		}
 
 		userId = topUp.UserId
 		payMoney = topUp.PaymentAmount()
 		paymentMethod = topUp.PaymentMethod
+		expiryTracked = topUp.QuotaRemaining > 0
 		return nil
 	})
 
@@ -605,6 +623,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	}
 
 	// 事务外记录日志，避免阻塞
+	if expiryTracked {
+		markWalletQuotaExpiryCache(userId, true)
+	}
 	syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("manual topup"))
 	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
 	return nil
@@ -666,12 +687,15 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quota, updateFields)
+		return settlePaidTopUpQuotaTx(tx, topUp, quota, updateFields)
 	})
 
 	if err != nil {
 		common.SysError(common.LogText("creem topup failed: %s", err.Error()))
 		return errors.New("top-up failed")
+	}
+	if topUp.QuotaRemaining > 0 {
+		markWalletQuotaExpiryCache(topUp.UserId, true)
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("creem topup"))
 
@@ -722,12 +746,15 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return settlePaidTopUpQuotaTx(tx, topUp, quotaToAdd, nil)
 	})
 
 	if err != nil {
 		common.SysError(common.LogText("waffo topup failed: %s", err.Error()))
 		return errors.New("top-up failed")
+	}
+	if topUp.QuotaRemaining > 0 {
+		markWalletQuotaExpiryCache(topUp.UserId, true)
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo topup"))
 
@@ -780,12 +807,15 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		return settlePaidTopUpQuotaTx(tx, topUp, quotaToAdd, nil)
 	})
 
 	if err != nil {
 		common.SysError(common.LogText("waffo pancake topup failed: %s", err.Error()))
 		return errors.New("top-up failed")
+	}
+	if topUp.QuotaRemaining > 0 {
+		markWalletQuotaExpiryCache(topUp.UserId, true)
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo pancake topup"))
 

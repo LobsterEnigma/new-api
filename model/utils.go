@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"math"
@@ -181,6 +182,17 @@ func flushBatch(ctx context.Context) (retryErr, commitErr error) {
 				err = updateChannelUsedQuota(tx, row.id, delta.quota)
 			case BatchUpdateTypeUserQuota:
 				err = updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.requests)
+				if err == nil && delta.quota < 0 {
+					var balance int64
+					err = tx.Model(&User{}).Select("quota").
+						Where("id = ? AND wallet_quota_expiry_tracked = ?", row.id, true).Row().Scan(&balance)
+					switch {
+					case errors.Is(err, sql.ErrNoRows):
+						err = nil
+					case err == nil:
+						err = reconcileWalletLotsWithBalanceTx(tx, row.id, balance)
+					}
+				}
 			}
 			if err != nil {
 				return err

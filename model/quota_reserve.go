@@ -192,6 +192,14 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota == 0 {
 		return true, nil
 	}
+	tracked, err := WalletQuotaExpiryApplies(id)
+	if err != nil {
+		return false, err
+	}
+	if tracked {
+		return ReserveWalletQuotaWithExpiry(id, "", quota, true)
+	}
+
 	if !common.RedisEnabled {
 		return reserveUserQuotaDB(id, quota)
 	}

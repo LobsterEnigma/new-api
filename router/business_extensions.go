@@ -17,4 +17,16 @@ func registerBusinessExtensions(apiRouter *gin.RouterGroup) {
 	rewards.PUT("/admin/:id", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.UpdateReward)
 	rewards.DELETE("/admin/:id", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.DeleteReward)
 
+	quotaExpiration := apiRouter.Group("/user/quota-expiration", middleware.DisableCache(), middleware.AdminAuth())
+	quotaExpiration.GET("", controller.GetWalletQuotaExpiration)
+	quotaExpiration.PUT("", middleware.CriticalRateLimit(), controller.UpdateWalletQuotaExpiration)
+
+	gifts := apiRouter.Group("/purchase-gifts", middleware.DisableCache())
+	gifts.GET("/public", middleware.UserAuth(), controller.PublicPurchaseGiftOffers)
+	gifts.GET("/self", middleware.UserAuth(), controller.MyPurchaseGiftCodes)
+	giftAdmin := gifts.Group("/admin", middleware.AdminAuth())
+	giftAdmin.GET("", controller.AdminPurchaseGiftCampaigns)
+	giftAdmin.PUT("", middleware.CriticalRateLimit(), controller.SavePurchaseGiftCampaign)
+	giftAdmin.POST("/:id/codes", middleware.CriticalRateLimit(), controller.ImportPurchaseGiftCodes)
+	giftAdmin.DELETE("/:id/codes", middleware.CriticalRateLimit(), controller.DeleteUnusedPurchaseGiftCodes)
 }

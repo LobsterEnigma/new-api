@@ -1,0 +1,156 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { z } from 'zod'
+
+import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
+
+const campaign = z.object({
+  id: z.number().int(),
+  enabled: z.boolean(),
+  kind: z.enum(['topup', 'subscription']),
+  target_quota: z.number(),
+  plan_id: z.number(),
+  label: z.string(),
+  description: z.string(),
+})
+
+export type PurchaseGiftCampaign = z.infer<typeof campaign>
+
+const adminData = z.object({
+  campaigns: z.array(
+    z.object({
+      campaign,
+      available_codes: z.number(),
+      claimed_codes: z.number(),
+      sold_out_orders: z.number(),
+    })
+  ),
+})
+
+type Response = { success: boolean; data?: unknown }
+const endpoint = '/api/purchase-gifts/admin'
+
+export const purchaseGiftQueryKey = ['business', 'purchase-gifts'] as const
+
+export async function getPurchaseGiftCampaigns() {
+  const { data } = await api.get<Response>(endpoint)
+  return adminData.parse(requireServerSuccess(data).data).campaigns
+}
+
+export async function savePurchaseGiftCampaign(value: PurchaseGiftCampaign) {
+  const { data } = await api.put<Response>(endpoint, value)
+  return campaign.parse(requireServerSuccess(data).data)
+}
+
+export async function importPurchaseGiftCodes(id: number, codes: string[]) {
+  try {
+    const { data } = await api.post<Response>(`${endpoint}/${id}/codes`, {
+      codes,
+    })
+    return z
+      .object({ added: z.number() })
+      .parse(requireServerSuccess(data).data)
+  } catch {
+    // A client error object can retain the submitted code inventory.
+    throw new Error()
+  }
+}
+
+export async function clearPurchaseGiftCodes(id: number) {
+  const { data } = await api.delete<Response>(`${endpoint}/${id}/codes`)
+  return z
+    .object({ deleted: z.number() })
+    .parse(requireServerSuccess(data).data)
+}
+
+function fitsUTF8(value: string, max: number) {
+  return new TextEncoder().encode(value).length <= max
+}
+
+const positiveIntegerInput = z
+  .string()
+  .regex(/^\d+$/)
+  .refine((value) => Number(value) > 0 && Number.isSafeInteger(Number(value)))
+
+export const purchaseGiftCampaignForm = z
+  .object({
+    label: z
+      .string()
+      .trim()
+      .refine((value) => value !== '' && fitsUTF8(value, 120), {
+        message: 'Enter a short label.',
+      }),
+    description: z
+      .string()
+      .trim()
+      .refine((value) => fitsUTF8(value, 2000), {
+        message: 'Shorten the description.',
+      }),
+    enabled: z.boolean(),
+    kind: campaign.shape.kind,
+    target_quota: z.string(),
+    plan_id: z.string(),
+  })
+  .superRefine((value, ctx) => {
+    if (
+      value.kind === 'topup' &&
+      !positiveIntegerInput.safeParse(value.target_quota).success
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['target_quota'],
+        message: 'Enter a positive whole number of quota units.',
+      })
+    }
+    if (
+      value.kind === 'subscription' &&
+      !positiveIntegerInput.safeParse(value.plan_id).success
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['plan_id'],
+        message: 'Select a subscription plan.',
+      })
+    }
+  })
+
+export type PurchaseGiftCampaignForm = z.infer<typeof purchaseGiftCampaignForm>
+
+export function parsePurchaseGiftCodeInput(value: string) {
+  return [
+    ...new Set(
+      value
+        .split(/\r?\n/)
+        .map((code) => code.trim())
+        .filter(Boolean)
+    ),
+  ]
+}
+
+export const purchaseGiftCodeForm = z.object({
+  codes: z.string().refine((value) => {
+    const codes = parsePurchaseGiftCodeInput(value)
+    return (
+      codes.length > 0 &&
+      codes.length <= 5000 &&
+      codes.every((code) => fitsUTF8(code, 512) && !/\p{Cc}/u.test(code))
+    )
+  }, 'Enter up to 5,000 valid codes, one per line.'),
+})

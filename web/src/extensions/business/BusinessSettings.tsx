@@ -29,6 +29,8 @@ import { useSystemOptions } from '@/features/system-settings/hooks/use-system-op
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
+import { PurchaseGiftSettings } from './PurchaseGiftSettings'
+import { QuotaExpirationSettings } from './QuotaExpirationSettings'
 import {
   importManifest,
   pluginIds,
@@ -71,6 +73,8 @@ export function BusinessSettings() {
     'subscription-enhancer': t('Subscription groups'),
     'maintenance-mode': t('Maintenance mode'),
     'topup-history': t('User top-up records'),
+    'quota-expiration': t('Top-up quota expiration'),
+    'purchase-gifts': t('Purchase gifts'),
   }
   return (
     <div className='bg-card mx-auto max-w-2xl divide-y rounded-2xl border px-5 sm:px-7'>
@@ -189,6 +193,19 @@ export function BusinessSettings() {
                   'During maintenance, only administrators can sign in or use the console. New registrations are paused.'
                 )}
               </p>
+            )}
+            {id === 'quota-expiration' && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Rules apply to future wallet top-ups. Disabling the plugin keeps existing expiration dates.'
+                )}
+              </p>
+            )}
+            {plugin?.id === 'quota-expiration' && plugin.enabled && (
+              <QuotaExpirationSettings disabled={busy} />
+            )}
+            {plugin?.id === 'purchase-gifts' && plugin.enabled && (
+              <PurchaseGiftSettings disabled={busy} />
             )}
             {id === 'rebate' && (
               <p className='text-muted-foreground text-sm'>
