@@ -24,7 +24,9 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 const offerSchema = z.object({
   id: z.number().int().positive(),
   kind: z.enum(['topup', 'subscription']),
+  trigger: z.string(),
   target_quota: z.number().int().positive().optional(),
+  target_amount_cents: z.number().int().positive().optional(),
   plan_id: z.number().int().positive().optional(),
   label: z.string(),
   description: z.string(),

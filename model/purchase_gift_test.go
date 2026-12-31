@@ -117,6 +117,45 @@ func updatePurchaseGiftsEnabled(t *testing.T, enabled bool) {
 	common.OptionMapRWMutex.Unlock()
 }
 
+type previousPurchaseGiftCampaign struct {
+	ID          int    `gorm:"primaryKey"`
+	Enabled     bool   `gorm:"not null"`
+	Kind        string `gorm:"type:varchar(16);not null"`
+	TargetQuota int64  `gorm:"type:bigint;not null;default:0"`
+	PlanID      int    `gorm:"not null;default:0"`
+	Label       string `gorm:"type:varchar(120);not null"`
+	Description string `gorm:"type:varchar(2000);not null;default:''"`
+	CreatedAt   int64  `gorm:"type:bigint;not null"`
+	UpdatedAt   int64  `gorm:"type:bigint;not null"`
+}
+
+func (previousPurchaseGiftCampaign) TableName() string {
+	return "purchase_gift_campaigns"
+}
+
+func TestPurchaseGiftCampaignUpgradePreservesExistingCampaigns(t *testing.T) {
+	setupPurchaseGiftTest(t, true)
+	require.NoError(t, DB.Migrator().DropTable(&PurchaseGiftCampaign{}))
+	require.NoError(t, DB.AutoMigrate(&previousPurchaseGiftCampaign{}))
+	previous := previousPurchaseGiftCampaign{
+		Enabled: true, Kind: PurchaseGiftTopUp, TargetQuota: 500_000,
+		Label: "Existing campaign", Description: "Existing description",
+		CreatedAt: 100, UpdatedAt: 200,
+	}
+	require.NoError(t, DB.Create(&previous).Error)
+	require.NoError(t, DB.AutoMigrate(&PurchaseGiftCampaign{}))
+
+	var upgraded PurchaseGiftCampaign
+	require.NoError(t, DB.First(&upgraded, previous.ID).Error)
+	assert.True(t, upgraded.Enabled)
+	assert.Equal(t, PurchaseGiftTopUp, upgraded.Kind)
+	assert.EqualValues(t, 500_000, upgraded.TargetQuota)
+	assert.Empty(t, upgraded.Trigger)
+	assert.Zero(t, upgraded.TargetAmountCents)
+	assert.Equal(t, previous.Label, upgraded.Label)
+	assert.Equal(t, previous.Description, upgraded.Description)
+}
+
 func TestPurchaseGiftInventoryClaimsAndOwnerIsolation(t *testing.T) {
 	setupPurchaseGiftTest(t, true)
 	campaign, err := SavePurchaseGiftCampaign(PurchaseGiftCampaignInput{
@@ -174,6 +213,42 @@ func TestPurchaseGiftInventoryClaimsAndOwnerIsolation(t *testing.T) {
 	deleted, err := DeleteUnusedPurchaseGiftCodes(campaign.ID)
 	require.NoError(t, err)
 	assert.Zero(t, deleted, "clearing inventory cannot delete claimed codes")
+}
+
+func TestPurchaseGiftMatchesActualTopUpPaymentAmount(t *testing.T) {
+	setupPurchaseGiftTest(t, true)
+	campaign, err := SavePurchaseGiftCampaign(PurchaseGiftCampaignInput{
+		Enabled: true, Kind: PurchaseGiftTopUp, Trigger: PurchaseGiftTriggerPaymentAmount,
+		TargetAmountCents: 2599, Label: "External software license", Description: "License supplied by the administrator",
+	})
+	require.NoError(t, err)
+	_, err = ImportPurchaseGiftCodes(campaign.ID, []string{"EXTERNAL-LICENSE-1"})
+	require.NoError(t, err)
+	legacyCampaign, err := SavePurchaseGiftCampaign(PurchaseGiftCampaignInput{
+		Enabled: true, Kind: PurchaseGiftTopUp, TargetQuota: 500_000,
+		Label: "Legacy quota benefit",
+	})
+	require.NoError(t, err)
+	_, err = ImportPurchaseGiftCodes(legacyCampaign.ID, []string{"LEGACY-QUOTA-CODE"})
+	require.NoError(t, err)
+	paid := 25.99
+	topUp := TopUp{UserId: 101, TradeNo: "amount-gift-order", CheckoutMoney: &paid}
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return GrantPurchaseGiftForTopUpTx(tx, &topUp, 500_000)
+	}))
+	owned, err := ListOwnedPurchaseGiftCodes(101)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	assert.Equal(t, "EXTERNAL-LICENSE-1", owned[0].Code)
+
+	wrongAmount := 25.98
+	wrongOrder := TopUp{UserId: 202, TradeNo: "wrong-amount-order", CheckoutMoney: &wrongAmount}
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return GrantPurchaseGiftForTopUpTx(tx, &wrongOrder, 500_001)
+	}))
+	other, err := ListOwnedPurchaseGiftCodes(202)
+	require.NoError(t, err)
+	assert.Empty(t, other)
 }
 
 func TestPurchaseGiftSoldOutIsRecordedAndDoesNotBlockPurchase(t *testing.T) {

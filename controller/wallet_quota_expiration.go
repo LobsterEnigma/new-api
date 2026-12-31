@@ -120,3 +120,38 @@ func UpdateWalletQuotaExpiration(c *gin.Context) {
 		readWalletQuotaExpirationSettings(c)
 	}
 }
+
+func BackfillWalletQuotaExpiration(c *gin.Context) {
+	if !walletQuotaExpirationAvailable(c) {
+		return
+	}
+	var req struct {
+		UserID int  `json:"user_id"`
+		Days   *int `json:"days"`
+	}
+	if err := common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 16*1024), &req); err != nil || req.Days == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	results, err := model.BackfillWalletQuotaExpiry(req.UserID, *req.Days)
+	if errors.Is(err, model.ErrInvalidWalletQuotaExpiryPolicy) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if err != nil {
+		common.ApiErrorT(c, "Failed to apply expiry to historical top-ups")
+		return
+	}
+	summary := struct {
+		Users         int   `json:"users"`
+		Orders        int   `json:"orders"`
+		QuotaAssigned int64 `json:"quota_assigned"`
+		QuotaExpired  int64 `json:"quota_expired"`
+	}{Users: len(results)}
+	for _, result := range results {
+		summary.Orders += result.OrdersUpdated
+		summary.QuotaAssigned += result.QuotaAssigned
+		summary.QuotaExpired += result.QuotaExpired
+	}
+	common.ApiSuccess(c, summary)
+}

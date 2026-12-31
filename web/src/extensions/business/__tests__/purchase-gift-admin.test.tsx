@@ -56,7 +56,7 @@ function renderSettings(campaigns = [gift]) {
   return userEvent.setup()
 }
 
-it('creates an exact-quota matching campaign and closes the form after save', async () => {
+it('creates a quota-triggered campaign and closes the form after save', async () => {
   const user = renderSettings([])
   const save = vi.spyOn(api, 'put').mockResolvedValue({
     data: { success: true, data: gift.campaign },
@@ -65,7 +65,10 @@ it('creates an exact-quota matching campaign and closes the form after save', as
     await screen.findByRole('button', { name: 'Add purchase gift campaign' })
   )
   await user.type(screen.getByLabelText('Public label'), 'Welcome pack')
-  await user.type(screen.getByLabelText('Exact credited quota units'), '500000')
+  await user.type(
+    screen.getByLabelText('Exact credited quota units (legacy rule)'),
+    '500000'
+  )
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
 
   await waitFor(() =>
@@ -73,8 +76,52 @@ it('creates an exact-quota matching campaign and closes the form after save', as
   )
   expect(save).toHaveBeenCalledWith(endpoint, {
     ...gift.campaign,
+    trigger: '',
+    target_amount_cents: 0,
     id: 0,
     enabled: false,
+  })
+})
+
+it('saves by actual payment amount and imports external CDKs entered with the campaign', async () => {
+  const user = renderSettings([])
+  const save = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true, data: { ...gift.campaign, id: 9 } },
+  })
+  const importCodes = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { added: 2 } },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Add purchase gift campaign' })
+  )
+  await user.type(screen.getByLabelText('Public label'), 'External license')
+  await user.type(
+    screen.getByLabelText('What the customer receives'),
+    'A license for an external product'
+  )
+  await user.click(screen.getByRole('combobox', { name: 'Match top-up by' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Payment amount' })
+  )
+  await user.type(screen.getByLabelText('Exact payment amount'), '25.99')
+  await user.type(screen.getByLabelText('CDK codes'), 'LICENSE-1\nLICENSE-2')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+  await waitFor(() =>
+    expect(importCodes).toHaveBeenCalledWith(`${endpoint}/9/codes`, {
+      codes: ['LICENSE-1', 'LICENSE-2'],
+    })
+  )
+  expect(save).toHaveBeenCalledWith(endpoint, {
+    id: 0,
+    enabled: false,
+    kind: 'topup',
+    trigger: 'payment_amount',
+    target_quota: 0,
+    target_amount_cents: 2599,
+    plan_id: 0,
+    label: 'External license',
+    description: 'A license for an external product',
   })
 })
 

@@ -91,6 +91,24 @@ func checkWalletQuotaExpiryLifecycle(t *testing.T) {
 	require.NoError(t, DB.Create(&user).Error)
 	require.NoError(t, ReplaceWalletQuotaExpiryPolicies(3, nil))
 
+	backfillUser := createReserveTestUser(t, 150)
+	backfillNow := common.GetTimestamp()
+	oldQuota, recentQuota := 100, 100
+	oldOrder := TopUp{UserId: backfillUser.Id, Amount: 100, CreditQuota: &oldQuota, TradeNo: "backfill-old-" + common.GetRandomString(6), Status: common.TopUpStatusSuccess, CompleteTime: backfillNow - 400*24*60*60}
+	recentOrder := TopUp{UserId: backfillUser.Id, Amount: 100, CreditQuota: &recentQuota, TradeNo: "backfill-recent-" + common.GetRandomString(6), Status: common.TopUpStatusSuccess, CompleteTime: backfillNow - 200*24*60*60}
+	require.NoError(t, DB.Create(&[]*TopUp{&oldOrder, &recentOrder}).Error)
+	backfilled, err := BackfillWalletQuotaExpiry(backfillUser.Id, 365)
+	require.NoError(t, err)
+	require.Equal(t, []WalletQuotaExpiryBackfillResult{{UserID: backfillUser.Id, OrdersUpdated: 2, QuotaAssigned: 150, QuotaExpired: 50}}, backfilled)
+	assert.Equal(t, 100, getUserQuotaFromDB(t, backfillUser.Id))
+	require.NoError(t, DB.First(&oldOrder, oldOrder.Id).Error)
+	require.NoError(t, DB.First(&recentOrder, recentOrder.Id).Error)
+	assert.Zero(t, oldOrder.QuotaRemaining)
+	assert.EqualValues(t, 100, recentOrder.QuotaRemaining)
+	backfilled, err = BackfillWalletQuotaExpiry(backfillUser.Id, 365)
+	require.NoError(t, err)
+	assert.Empty(t, backfilled, "re-running the backfill must not double-expire credit")
+
 	completed := common.GetTimestamp()
 	order := seedWalletQuotaExpiryTopUp(t, user.Id, 300, completed)
 	var credited TopUp

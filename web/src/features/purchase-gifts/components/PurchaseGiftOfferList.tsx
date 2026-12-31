@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { IconBadge } from '@/components/ui/icon-badge'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
 import type { PurchaseGiftOffer } from '../api'
@@ -63,14 +64,28 @@ export function PurchaseGiftOfferList(props: PurchaseGiftOfferListProps) {
                     {offer.description}
                   </p>
                 )}
-                {props.kind === 'topup' && offer.target_quota != null && (
-                  <p className='text-muted-foreground mt-1 text-xs'>
-                    {t(
-                      'For a completed top-up that credits exactly {{quota}} quota units.',
-                      { quota: formatNumber(offer.target_quota, locale) }
-                    )}
-                  </p>
-                )}
+                {props.kind === 'topup' &&
+                  offer.trigger === 'payment_amount' &&
+                  offer.target_amount_cents != null && (
+                    <p className='text-muted-foreground mt-1 text-xs'>
+                      {t('For a completed top-up paid exactly {{amount}}.', {
+                        amount: formatLocalCurrencyAmount(
+                          offer.target_amount_cents / 100,
+                          { locale }
+                        ),
+                      })}
+                    </p>
+                  )}
+                {props.kind === 'topup' &&
+                  offer.trigger !== 'payment_amount' &&
+                  offer.target_quota != null && (
+                    <p className='text-muted-foreground mt-1 text-xs'>
+                      {t(
+                        'For a completed top-up that credits exactly {{quota}} quota units.',
+                        { quota: formatNumber(offer.target_quota, locale) }
+                      )}
+                    </p>
+                  )}
                 {props.kind === 'subscription' && (
                   <p className='text-muted-foreground mt-1 text-xs'>
                     {t('For the {{plan}} subscription plan.', {

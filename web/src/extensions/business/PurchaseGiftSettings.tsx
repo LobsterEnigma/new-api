@@ -28,7 +28,10 @@ import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
+import {
+  formatLocalCurrencyAmount,
+  formatQuotaWithCurrency,
+} from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -102,90 +105,100 @@ export function PurchaseGiftSettings(props: { disabled: boolean }) {
         />
       ) : (
         <ul className='bg-background divide-y rounded-md border'>
-          {campaigns.data.map((item) => (
-            <li key={item.campaign.id} className='space-y-2 px-3 py-3'>
-              <div className='flex flex-wrap items-center gap-2'>
-                <p className='max-w-full text-sm font-medium break-words'>
-                  {item.campaign.label}
-                </p>
-                <Badge
-                  variant={item.campaign.enabled ? 'default' : 'secondary'}
-                >
-                  {item.campaign.enabled ? t('Enabled') : t('Disabled')}
-                </Badge>
-              </div>
-              {item.campaign.description && (
-                <p className='text-muted-foreground text-sm break-words'>
-                  {item.campaign.description}
-                </p>
-              )}
-              <div className='text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs'>
-                <span>
-                  {item.campaign.kind === 'topup'
-                    ? t('Wallet top-up value: {{amount}}', {
-                        amount: formatQuotaWithCurrency(
-                          item.campaign.target_quota,
-                          { locale }
-                        ),
-                      })
-                    : t('Subscription plan #{{id}}', {
-                        id: formatNumber(item.campaign.plan_id, locale),
-                      })}
-                </span>
-                <span>
-                  {t('Available codes: {{countLabel}}', {
-                    countLabel: formatNumber(item.available_codes, locale),
-                  })}
-                </span>
-                <span>
-                  {t('Issued codes: {{countLabel}}', {
-                    countLabel: formatNumber(item.claimed_codes, locale),
-                  })}
-                </span>
-                {item.sold_out_orders > 0 && (
+          {campaigns.data.map((item) => {
+            let purchaseLabel = t('Subscription plan #{{id}}', {
+              id: formatNumber(item.campaign.plan_id, locale),
+            })
+            if (item.campaign.kind === 'topup') {
+              if (item.campaign.trigger === 'payment_amount') {
+                purchaseLabel = t('Payment amount: {{amount}}', {
+                  amount: formatLocalCurrencyAmount(
+                    item.campaign.target_amount_cents / 100,
+                    { locale }
+                  ),
+                })
+              } else {
+                purchaseLabel = t('Wallet credit: {{amount}}', {
+                  amount: formatQuotaWithCurrency(item.campaign.target_quota, {
+                    locale,
+                  }),
+                })
+              }
+            }
+            return (
+              <li key={item.campaign.id} className='space-y-2 px-3 py-3'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <p className='max-w-full text-sm font-medium break-words'>
+                    {item.campaign.label}
+                  </p>
+                  <Badge
+                    variant={item.campaign.enabled ? 'default' : 'secondary'}
+                  >
+                    {item.campaign.enabled ? t('Enabled') : t('Disabled')}
+                  </Badge>
+                </div>
+                {item.campaign.description && (
+                  <p className='text-muted-foreground text-sm break-words'>
+                    {item.campaign.description}
+                  </p>
+                )}
+                <div className='text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs'>
+                  <span>{purchaseLabel}</span>
                   <span>
-                    {t('Orders after stock ran out: {{countLabel}}', {
-                      countLabel: formatNumber(item.sold_out_orders, locale),
+                    {t('Available codes: {{countLabel}}', {
+                      countLabel: formatNumber(item.available_codes, locale),
                     })}
                   </span>
-                )}
-              </div>
-              <div className='flex flex-wrap gap-2'>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  disabled={props.disabled}
-                  onClick={() =>
-                    setSelection({ mode: 'edit', campaign: item.campaign })
-                  }
-                >
-                  {t('Edit')}
-                </Button>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  disabled={props.disabled}
-                  onClick={() =>
-                    setSelection({ mode: 'import', id: item.campaign.id })
-                  }
-                >
-                  {t('Import gift codes')}
-                </Button>
-                {item.available_codes > 0 && (
+                  <span>
+                    {t('Issued codes: {{countLabel}}', {
+                      countLabel: formatNumber(item.claimed_codes, locale),
+                    })}
+                  </span>
+                  {item.sold_out_orders > 0 && (
+                    <span>
+                      {t('Orders after stock ran out: {{countLabel}}', {
+                        countLabel: formatNumber(item.sold_out_orders, locale),
+                      })}
+                    </span>
+                  )}
+                </div>
+                <div className='flex flex-wrap gap-2'>
                   <Button
                     size='sm'
-                    variant='ghost'
+                    variant='outline'
                     disabled={props.disabled}
                     onClick={() =>
-                      setSelection({ mode: 'clear', id: item.campaign.id })
+                      setSelection({ mode: 'edit', campaign: item.campaign })
                     }
                   >
-                    {t('Clear unused codes')}
+                    {t('Edit')}
                   </Button>
-                )}
-              </div>
-            </li>
-          ))}
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    disabled={props.disabled}
+                    onClick={() =>
+                      setSelection({ mode: 'import', id: item.campaign.id })
+                    }
+                  >
+                    {t('Import gift codes')}
+                  </Button>
+                  {item.available_codes > 0 && (
+                    <Button
+                      size='sm'
+                      variant='ghost'
+                      disabled={props.disabled}
+                      onClick={() =>
+                        setSelection({ mode: 'clear', id: item.campaign.id })
+                      }
+                    >
+                      {t('Clear unused codes')}
+                    </Button>
+                  )}
+                </div>
+              </li>
+            )
+          })}
         </ul>
       )}
       {selection?.mode === 'edit' && (

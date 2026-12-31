@@ -45,12 +45,17 @@ import { Textarea } from '@/components/ui/textarea'
 import { getAdminPlans } from '@/features/subscriptions/api'
 import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatQuotaWithCurrency } from '@/lib/currency'
+import {
+  formatLocalCurrencyAmount,
+  formatQuotaWithCurrency,
+} from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   purchaseGiftCampaignForm,
+  importPurchaseGiftCodes,
+  parsePurchaseGiftCodeInput,
   purchaseGiftQueryKey,
   savePurchaseGiftCampaign,
   type PurchaseGiftCampaign,
@@ -73,16 +78,28 @@ export function PurchaseGiftCampaignForm(props: Props) {
       label: props.campaign?.label ?? '',
       description: props.campaign?.description ?? '',
       kind: props.campaign?.kind ?? 'topup',
+      trigger:
+        props.campaign?.trigger === 'payment_amount'
+          ? 'payment_amount'
+          : 'credited_quota',
       target_quota: props.campaign?.target_quota
         ? String(props.campaign.target_quota)
         : '',
+      target_amount: props.campaign?.target_amount_cents
+        ? (props.campaign.target_amount_cents / 100).toFixed(2)
+        : '',
       plan_id: props.campaign?.plan_id ? String(props.campaign.plan_id) : '',
       enabled: props.campaign?.enabled ?? false,
+      codes: '',
     },
   })
   const kind = useWatch({ control: form.control, name: 'kind' })
+  const trigger = useWatch({ control: form.control, name: 'trigger' })
   const quota = Number(
     useWatch({ control: form.control, name: 'target_quota' })
+  )
+  const amount = Number(
+    useWatch({ control: form.control, name: 'target_amount' })
   )
   const plans = useQuery({
     queryKey: ['admin-subscription-plans', 'purchase-gifts'],
@@ -91,10 +108,53 @@ export function PurchaseGiftCampaignForm(props: Props) {
     meta: { errorToast: false },
   })
   const save = useMutation({
-    mutationFn: savePurchaseGiftCampaign,
-    onSuccess: () => {
+    mutationFn: async (value: FormValues) => {
+      const codes = parsePurchaseGiftCodeInput(value.codes)
+      const campaign = await savePurchaseGiftCampaign({
+        id: props.campaign?.id ?? 0,
+        enabled: value.enabled,
+        kind: value.kind,
+        trigger:
+          value.kind === 'topup' && value.trigger === 'payment_amount'
+            ? 'payment_amount'
+            : '',
+        target_quota:
+          value.kind === 'topup' && value.trigger === 'credited_quota'
+            ? Number(value.target_quota)
+            : 0,
+        target_amount_cents:
+          value.kind === 'topup' && value.trigger === 'payment_amount'
+            ? Math.round(Number(value.target_amount) * 100)
+            : 0,
+        plan_id: value.kind === 'subscription' ? Number(value.plan_id) : 0,
+        label: value.label,
+        description: value.description,
+      })
+      if (codes.length === 0) return { codesAdded: 0, codeImportFailed: false }
+      try {
+        const result = await importPurchaseGiftCodes(campaign.id, codes)
+        return { codesAdded: result.added, codeImportFailed: false }
+      } catch {
+        return { codesAdded: 0, codeImportFailed: true }
+      }
+    },
+    onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: purchaseGiftQueryKey })
-      toast.success(t('Settings updated successfully'))
+      if (result.codeImportFailed) {
+        toast.warning(
+          t(
+            'Campaign saved, but CDK import failed. Use Import gift codes to retry.'
+          )
+        )
+      } else if (result.codesAdded > 0) {
+        toast.success(
+          t('Campaign saved. CDK codes added: {{count}}.', {
+            count: result.codesAdded,
+          })
+        )
+      } else {
+        toast.success(t('Settings updated successfully'))
+      }
       props.onClose()
     },
     onError: (error) =>
@@ -128,16 +188,7 @@ export function PurchaseGiftCampaignForm(props: Props) {
       <Form {...form}>
         <form
           className='space-y-4'
-          onSubmit={form.handleSubmit((value) => {
-            save.mutate({
-              ...value,
-              id: props.campaign?.id ?? 0,
-              target_quota:
-                value.kind === 'topup' ? Number(value.target_quota) : 0,
-              plan_id:
-                value.kind === 'subscription' ? Number(value.plan_id) : 0,
-            })
-          })}
+          onSubmit={form.handleSubmit((value) => save.mutate(value))}
           noValidate
         >
           <FormField
@@ -158,7 +209,7 @@ export function PurchaseGiftCampaignForm(props: Props) {
             name='description'
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('Description')}</FormLabel>
+                <FormLabel>{t('What the customer receives')}</FormLabel>
                 <FormControl>
                   <Textarea {...field} maxLength={2000} disabled={busy} />
                 </FormControl>
@@ -195,27 +246,103 @@ export function PurchaseGiftCampaignForm(props: Props) {
             )}
           />
           {kind === 'topup' ? (
-            <FormField
-              control={form.control}
-              name='target_quota'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Exact credited quota units')}</FormLabel>
-                  <FormControl>
-                    <Input {...field} inputMode='numeric' disabled={busy} />
-                  </FormControl>
-                  <FormDescription>
-                    {t('Match the quota credited to the wallet after payment.')}
-                    {Number.isSafeInteger(quota) &&
-                      quota > 0 &&
-                      ` ${t('Equivalent balance: {{amount}}', {
-                        amount: formatQuotaWithCurrency(quota, { locale }),
-                      })}`}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
+            <>
+              <FormField
+                control={form.control}
+                name='trigger'
+                render={({ field }) => {
+                  const triggerItems = [
+                    { value: 'payment_amount', label: t('Payment amount') },
+                    {
+                      value: 'credited_quota',
+                      label: t('Credited quota units (legacy rule)'),
+                    },
+                  ] as const
+                  return (
+                    <FormItem>
+                      <FormLabel>{t('Match top-up by')}</FormLabel>
+                      <Select
+                        items={triggerItems}
+                        value={field.value}
+                        onValueChange={field.onChange}
+                        disabled={busy}
+                      >
+                        <FormControl>
+                          <SelectTrigger className='w-full'>
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent alignItemWithTrigger={false}>
+                          {triggerItems.map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )
+                }}
+              />
+              {trigger === 'payment_amount' ? (
+                <FormField
+                  control={form.control}
+                  name='target_amount'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Exact payment amount')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          inputMode='decimal'
+                          placeholder='25.00'
+                          disabled={busy}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Match the payment amount recorded on the top-up order, not the wallet quota added.'
+                        )}
+                        {Number.isFinite(amount) &&
+                          amount > 0 &&
+                          ` ${t('Payment amount preview: {{amount}}', {
+                            amount: formatLocalCurrencyAmount(amount, {
+                              locale,
+                            }),
+                          })}`}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ) : (
+                <FormField
+                  control={form.control}
+                  name='target_quota'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        {t('Exact credited quota units (legacy rule)')}
+                      </FormLabel>
+                      <FormControl>
+                        <Input {...field} inputMode='numeric' disabled={busy} />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Match the quota credited to the wallet after payment.'
+                        )}
+                        {Number.isSafeInteger(quota) &&
+                          quota > 0 &&
+                          ` ${t('Equivalent balance: {{amount}}', {
+                            amount: formatQuotaWithCurrency(quota, { locale }),
+                          })}`}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
               )}
-            />
+            </>
           ) : (
             <FormField
               control={form.control}
@@ -259,6 +386,30 @@ export function PurchaseGiftCampaignForm(props: Props) {
               )}
             />
           )}
+          <FormField
+            control={form.control}
+            name='codes'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('CDK codes')}</FormLabel>
+                <FormControl>
+                  <Textarea
+                    {...field}
+                    rows={5}
+                    autoComplete='off'
+                    spellCheck={false}
+                    disabled={busy}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Paste one code per line. Codes can belong to any external product or service. Leave blank to add inventory later.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
           <FormField
             control={form.control}
             name='enabled'

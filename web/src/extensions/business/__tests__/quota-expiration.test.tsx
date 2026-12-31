@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
@@ -157,4 +157,34 @@ it('rejects out-of-range expiration days before saving', async () => {
   ).toBeVisible()
   expect(defaultDays).toHaveAttribute('aria-invalid', 'true')
   expect(put).not.toHaveBeenCalled()
+})
+
+it('requires confirmation before applying an expiry to historical top-ups', async () => {
+  const { user } = renderPlugin(true)
+  const backfill = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { users: 3, orders: 8, quota_assigned: 1_000, quota_expired: 200 },
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Set expiry for existing top-ups',
+    })
+  )
+  await user.clear(screen.getByLabelText('Validity period (days)'))
+  await user.type(screen.getByLabelText('Validity period (days)'), '365')
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+
+  const confirmation = await screen.findByRole('alertdialog')
+  expect(backfill).not.toHaveBeenCalled()
+  await user.click(
+    within(confirmation).getByRole('button', { name: 'Apply expiry' })
+  )
+  await waitFor(() =>
+    expect(backfill).toHaveBeenCalledWith(`${endpoint}/backfill`, {
+      user_id: 0,
+      days: 365,
+    })
+  )
 })

@@ -95,6 +95,121 @@ func ReplaceWalletQuotaExpiryPolicies(defaultDays int, overrides []WalletQuotaEx
 	})
 }
 
+type WalletQuotaExpiryBackfillResult struct {
+	UserID        int   `json:"user_id"`
+	OrdersUpdated int   `json:"orders_updated"`
+	QuotaAssigned int64 `json:"quota_assigned"`
+	QuotaExpired  int64 `json:"quota_expired"`
+}
+
+// BackfillWalletQuotaExpiry applies a manually selected validity period to
+// successful historical top-ups that do not yet have an expiry. For each
+// wallet, its current balance is assigned to the newest eligible top-ups
+// first, matching the order in which expiring credits are consumed.
+func BackfillWalletQuotaExpiry(userID, days int) ([]WalletQuotaExpiryBackfillResult, error) {
+	if userID < 0 || days <= 0 || days > MaxWalletQuotaExpiryDays {
+		return nil, ErrInvalidWalletQuotaExpiryPolicy
+	}
+	var userIDs []int
+	query := DB.Model(&TopUp{}).Distinct("user_id").
+		Where("status = ? AND complete_time > 0 AND quota_expires_at = 0", common.TopUpStatusSuccess)
+	if userID > 0 {
+		query = query.Where("user_id = ?", userID)
+	} else {
+		query = query.Order("user_id asc")
+	}
+	if err := query.Pluck("user_id", &userIDs).Error; err != nil {
+		return nil, err
+	}
+	results := make([]WalletQuotaExpiryBackfillResult, 0, len(userIDs))
+	for _, id := range userIDs {
+		result, generation, err := backfillWalletQuotaExpiryUser(id, days)
+		if err != nil {
+			return results, err
+		}
+		results = append(results, result)
+		tracked, err := HasWalletQuotaExpiry(id)
+		if err != nil {
+			return results, err
+		}
+		markWalletQuotaExpiryCache(id, tracked)
+		if result.QuotaExpired > 0 {
+			syncTrackedWalletQuota(id, -result.QuotaExpired, generation)
+		}
+	}
+	return results, nil
+}
+
+func backfillWalletQuotaExpiryUser(userID, days int) (WalletQuotaExpiryBackfillResult, *string, error) {
+	result := WalletQuotaExpiryBackfillResult{UserID: userID}
+	var generation *string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := lockForUpdate(tx).Select("id", "quota", "wallet_quota_expiry_tracked").First(&user, userID).Error; err != nil {
+			return err
+		}
+		var lots []TopUp
+		if err := lockForUpdate(tx).
+			Where("user_id = ? AND status = ? AND complete_time > 0 AND quota_expires_at = 0", userID, common.TopUpStatusSuccess).
+			Order("complete_time desc, id desc").Find(&lots).Error; err != nil {
+			return err
+		}
+		if len(lots) == 0 {
+			return nil
+		}
+		var existingLots int64
+		if err := tx.Model(&TopUp{}).Select("COALESCE(SUM(quota_remaining), 0)").
+			Where("user_id = ? AND quota_expires_at > 0 AND quota_remaining > 0", userID).Scan(&existingLots).Error; err != nil {
+			return err
+		}
+		remainingBalance := max(int64(0), int64(user.Quota)-existingLots)
+		now := common.GetTimestamp()
+		hasLiveHistoricalQuota := false
+		for _, lot := range lots {
+			quota, err := lot.creditedQuota()
+			if err != nil || quota <= 0 {
+				return ErrInvalidWalletQuotaExpiryPolicy
+			}
+			expiresAt := lot.CompleteTime + int64(days)*int64((24*time.Hour)/time.Second)
+			if expiresAt < lot.CompleteTime {
+				return ErrInvalidWalletQuotaExpiryPolicy
+			}
+			remaining := min(remainingBalance, int64(quota))
+			remainingBalance -= remaining
+			result.QuotaAssigned += remaining
+			if expiresAt <= now {
+				result.QuotaExpired += remaining
+				remaining = 0
+			} else if remaining > 0 {
+				hasLiveHistoricalQuota = true
+			}
+			if err := tx.Model(&TopUp{}).Where("id = ? AND quota_expires_at = 0", lot.Id).
+				Updates(map[string]any{"quota_expires_at": expiresAt, "quota_remaining": remaining}).Error; err != nil {
+				return err
+			}
+			result.OrdersUpdated++
+		}
+		if result.QuotaExpired > int64(user.Quota) {
+			return ErrWalletQuotaLimitExceeded
+		}
+		if result.QuotaExpired > 0 {
+			if err := applyUserQuotaDelta(tx, userID, -int(result.QuotaExpired)); err != nil {
+				return err
+			}
+		}
+		if hasLiveHistoricalQuota && !user.WalletQuotaExpiryTracked {
+			if err := tx.Model(&User{}).Where("id = ?", userID).Update("wallet_quota_expiry_tracked", true).Error; err != nil {
+				return err
+			}
+		}
+		if result.QuotaExpired > 0 {
+			generation, _ = settlementCacheGenerations(userID, nil)
+		}
+		return nil
+	})
+	return result, generation, err
+}
+
 func walletQuotaExpiryEnabled() bool {
 	common.OptionMapRWMutex.RLock()
 	raw := common.OptionMap[business.OptionKey]

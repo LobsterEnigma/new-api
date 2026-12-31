@@ -133,8 +133,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/rewards/admin/:id": accessTokenSessionRule,
 
 	// Wallet quota expiry settings require an interactive admin session.
-	"GET /api/user/quota-expiration": accessTokenSessionRule,
-	"PUT /api/user/quota-expiration": accessTokenSessionRule,
+	"GET /api/user/quota-expiration":           accessTokenSessionRule,
+	"PUT /api/user/quota-expiration":           accessTokenSessionRule,
+	"POST /api/user/quota-expiration/backfill": accessTokenSessionRule,
 
 	// Gift codes and inventory are available only to interactive dashboard sessions.
 	"GET /api/purchase-gifts/public":             accessTokenSessionRule,

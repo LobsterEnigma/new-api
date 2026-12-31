@@ -75,6 +75,7 @@ export function BusinessSettings() {
     'topup-history': t('User top-up records'),
     'quota-expiration': t('Top-up quota expiration'),
     'purchase-gifts': t('Purchase gifts'),
+    'profile-ui': t('Profile studio'),
   }
   return (
     <div className='bg-card mx-auto max-w-2xl divide-y rounded-2xl border px-5 sm:px-7'>
@@ -198,6 +199,13 @@ export function BusinessSettings() {
               <p className='text-muted-foreground text-sm'>
                 {t(
                   'Rules apply to future wallet top-ups. Disabling the plugin keeps existing expiration dates.'
+                )}
+              </p>
+            )}
+            {id === 'profile-ui' && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Use the redesigned profile screen while this plugin is enabled. Turning it off restores the standard profile.'
                 )}
               </p>
             )}

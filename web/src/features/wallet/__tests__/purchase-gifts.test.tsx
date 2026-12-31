@@ -56,6 +56,7 @@ function showWallet(enabled: boolean, { hasClaims = false } = {}) {
         {
           id: 1,
           kind: 'topup',
+          trigger: '',
           target_quota: 2000001,
           label: 'Theme pack',
           description: 'One code per qualifying order',
@@ -63,6 +64,7 @@ function showWallet(enabled: boolean, { hasClaims = false } = {}) {
         {
           id: 2,
           kind: 'subscription',
+          trigger: '',
           plan_id: 3,
           label: 'Template pack',
           description: 'Includes the studio templates',

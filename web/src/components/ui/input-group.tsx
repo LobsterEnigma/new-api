@@ -105,6 +105,7 @@ function InputGroupButton({
   type = 'button',
   variant = 'ghost',
   size = 'xs',
+  nativeButton = true,
   ...props
 }: Omit<React.ComponentProps<typeof Button>, 'size' | 'type'> &
   VariantProps<typeof inputGroupButtonVariants> & {
@@ -115,6 +116,7 @@ function InputGroupButton({
       type={type}
       data-size={size}
       variant={variant}
+      nativeButton={nativeButton}
       className={cn(inputGroupButtonVariants({ size }), className)}
       {...props}
     />

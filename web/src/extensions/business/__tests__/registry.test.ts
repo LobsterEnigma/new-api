@@ -10,7 +10,6 @@ import {
 describe('business plugin registry', () => {
   it('reads legacy UI entries without activating or offering them for installation', () => {
     const retiredIds = [
-      'profile-ui',
       'usage-ui',
       'api-keys-ui',
       'marketplace-ui',
@@ -52,5 +51,14 @@ describe('business plugin registry', () => {
         allow_model_calls: true,
       },
     ])
+  })
+
+  it('activates the profile redesign only when its installed plugin is enabled', () => {
+    expect(activePlugins([])).toEqual([])
+    expect(activePlugins(['profile-ui'])).toEqual(['profile-ui'])
+    expect(importManifest('{"id":"profile-ui","version":1}')).toEqual({
+      id: 'profile-ui',
+      version: 1,
+    })
   })
 })

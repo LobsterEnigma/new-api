@@ -197,7 +197,7 @@ func settlePaidTopUpQuotaTx(tx *gorm.DB, topUp *TopUp, quota int, updates map[st
 	if err := creditPaidTopUpQuota(tx, topUp, quota, updates); err != nil {
 		return err
 	}
-	return GrantPurchaseGiftTx(tx, topUp.UserId, PurchaseGiftTopUp, topUp.TradeNo, int64(quota), 0)
+	return GrantPurchaseGiftForTopUpTx(tx, topUp, int64(quota))
 }
 
 func (topUp *TopUp) Update() error {

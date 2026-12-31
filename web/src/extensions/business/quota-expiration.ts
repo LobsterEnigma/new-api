@@ -72,3 +72,21 @@ export async function saveQuotaExpirationPolicy(
   })
   return policy.parse(requireServerSuccess(res.data).data)
 }
+
+const backfillSummary = z.object({
+  users: z.number().int().nonnegative(),
+  orders: z.number().int().nonnegative(),
+  quota_assigned: z.number().int().nonnegative(),
+  quota_expired: z.number().int().nonnegative(),
+})
+
+export async function backfillQuotaExpiration(value: {
+  user_id: number
+  days: number
+}) {
+  const response = await api.post<{ success: boolean; data?: unknown }>(
+    `${endpoint}/backfill`,
+    value
+  )
+  return backfillSummary.parse(requireServerSuccess(response.data).data)
+}

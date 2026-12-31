@@ -25,7 +25,9 @@ const campaign = z.object({
   id: z.number().int(),
   enabled: z.boolean(),
   kind: z.enum(['topup', 'subscription']),
+  trigger: z.string().default(''),
   target_quota: z.number(),
+  target_amount_cents: z.number().default(0),
   plan_id: z.number(),
   label: z.string(),
   description: z.string(),
@@ -89,6 +91,18 @@ const positiveIntegerInput = z
   .regex(/^\d+$/)
   .refine((value) => Number(value) > 0 && Number.isSafeInteger(Number(value)))
 
+const positiveMoneyInput = z
+  .string()
+  .regex(/^\d+(?:\.\d{1,2})?$/)
+  .refine((value) => {
+    const cents = Math.round(Number(value) * 100)
+    return (
+      Number(value) > 0 &&
+      Number.isSafeInteger(cents) &&
+      cents <= 100_000_000_000
+    )
+  })
+
 export const purchaseGiftCampaignForm = z
   .object({
     label: z
@@ -105,18 +119,41 @@ export const purchaseGiftCampaignForm = z
       }),
     enabled: z.boolean(),
     kind: campaign.shape.kind,
+    trigger: z.enum(['credited_quota', 'payment_amount']),
     target_quota: z.string(),
+    target_amount: z.string(),
     plan_id: z.string(),
+    codes: z.string().refine((value) => {
+      if (value.trim() === '') return true
+      const codes = parsePurchaseGiftCodeInput(value)
+      return (
+        codes.length > 0 &&
+        codes.length <= 5000 &&
+        codes.every((code) => fitsUTF8(code, 512) && !/\p{Cc}/u.test(code))
+      )
+    }, 'Enter up to 5,000 valid codes, one per line.'),
   })
   .superRefine((value, ctx) => {
     if (
       value.kind === 'topup' &&
+      value.trigger === 'credited_quota' &&
       !positiveIntegerInput.safeParse(value.target_quota).success
     ) {
       ctx.addIssue({
         code: 'custom',
         path: ['target_quota'],
         message: 'Enter a positive whole number of quota units.',
+      })
+    }
+    if (
+      value.kind === 'topup' &&
+      value.trigger === 'payment_amount' &&
+      !positiveMoneyInput.safeParse(value.target_amount).success
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['target_amount'],
+        message: 'Enter a positive amount with up to two decimal places.',
       })
     }
     if (

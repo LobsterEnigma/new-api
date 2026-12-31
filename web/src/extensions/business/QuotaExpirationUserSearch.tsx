@@ -38,6 +38,7 @@ type RuleUser = Pick<User, 'id' | 'username'>
 type QuotaExpirationUserSearchProps = {
   disabled: boolean
   excludedUserIds: ReadonlySet<number>
+  label?: string
   onSelect: (user: RuleUser) => void
 }
 
@@ -75,7 +76,9 @@ export function QuotaExpirationUserSearch(
 
   return (
     <Field data-disabled={props.disabled || undefined}>
-      <FieldLabel htmlFor={id}>{t('Add a user exception')}</FieldLabel>
+      <FieldLabel htmlFor={id}>
+        {t(props.label ?? 'Add a user exception')}
+      </FieldLabel>
       <Combobox<RuleUser>
         items={users}
         itemToStringLabel={(user) => user.username}

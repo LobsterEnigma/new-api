@@ -50,6 +50,7 @@ import {
   type QuotaExpirationFormValues,
   type QuotaExpirationPolicy,
 } from './quota-expiration'
+import { QuotaExpirationBackfill } from './QuotaExpirationBackfill'
 import { QuotaExpirationUserSearch } from './QuotaExpirationUserSearch'
 
 type QuotaExpirationFormProps = {
@@ -195,6 +196,10 @@ function QuotaExpirationForm(props: QuotaExpirationFormProps) {
               {t('Save changes')}
             </Button>
           </div>
+          <QuotaExpirationBackfill
+            defaultDays={props.policy.default_days}
+            disabled={disabled}
+          />
         </FieldGroup>
       </form>
     </Form>

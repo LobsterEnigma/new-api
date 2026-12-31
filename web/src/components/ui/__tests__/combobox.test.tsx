@@ -84,6 +84,25 @@ describe('searchable single selection', () => {
     }
   )
 
+  it('renders the combobox trigger as a native button without a Base UI warning', () => {
+    const warning = vi
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined)
+
+    try {
+      render(<Fixture />)
+      expect(screen.getByRole('button', { name: 'Provider' })).toHaveAttribute(
+        'type',
+        'button'
+      )
+      expect(warning).not.toHaveBeenCalledWith(
+        expect.stringContaining('expected a non-<button>')
+      )
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
   it('keeps options closed on Tab focus and opens them with the arrow key', async () => {
     render(<Fixture />)
     const user = userEvent.setup()
