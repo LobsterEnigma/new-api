@@ -57,6 +57,7 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 		{http.MethodGet, fmt.Sprintf("?user_id=%d", member.Id)},
 		{http.MethodPut, ""},
 		{http.MethodPut, "/balance"},
+		{http.MethodPost, "/cancel"},
 	} {
 		query = route.path
 		for _, denial := range []struct {
@@ -125,9 +126,16 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 	for _, query = range []string{"?user_id=0", "?user_id=-1", "?user_id=1&after_id=42"} {
 		assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, adminSession.AccessToken, "").Code)
 	}
+	query = "/cancel"
+	cancel := fmt.Sprintf(`{"user_id":%d,"id":%d,"quota_expires_at":2000000000,"quota_remaining":123}`, member.Id, order.Id)
+	assert.Equal(t, http.StatusBadRequest, request(http.MethodPost, adminSession.AccessToken, "{}").Code)
+	assertSettings(request(http.MethodPost, adminSession.AccessToken, cancel), "true")
+	assert.Contains(t, request(http.MethodPost, adminSession.AccessToken, cancel).Body.String(), "Balance or expiry changed")
+	query = ""
+	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), settings)
 	query = "/balance"
 	expiration := common.GetTimestamp() + 86400
-	payload := fmt.Sprintf(`{"user_id":%d,"amount":123,"expires_at":%d,"expected":{"balance":123,"revision":%d}}`, member.Id, expiration, order.Id)
+	payload := fmt.Sprintf(`{"user_id":%d,"amount":123,"expires_at":%d,"expected":{"balance":123,"revision":%d}}`, member.Id, expiration, order.Id+1)
 	for _, bad := range []string{strings.Replace(payload, `"amount":123`, `"amount":124`, 1), strings.Replace(payload, fmt.Sprint(expiration), "1", 1)} {
 		assert.Equal(t, 400, request(http.MethodPut, adminSession.AccessToken, bad).Code)
 	}

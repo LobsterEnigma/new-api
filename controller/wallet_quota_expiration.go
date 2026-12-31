@@ -200,6 +200,27 @@ func SetWalletBalanceExpiry(c *gin.Context) {
 		return
 	}
 	err := model.SetBalanceExpiry(req, c.GetInt("role"))
+	finishWalletExpiryChange(c, err, "Set wallet balance expiry", "user.balance_expiry", model.AuditFields{"target_user_id": req.UserID, "quota": req.Amount, "expires_at": req.ExpiresAt})
+}
+
+func CancelWalletBalanceExpiry(c *gin.Context) {
+	if !walletQuotaExpirationAvailable(c) {
+		return
+	}
+	var req model.CancelWalletExpiryRequest
+	if err := common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &req); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	err := model.CancelWalletExpiry(req, c.GetInt("role"))
+	if errors.Is(err, model.ErrInvalidWalletQuotaExpiryPolicy) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	finishWalletExpiryChange(c, err, "Cancel wallet balance expiry", "user.cancel_balance_expiry", model.AuditFields{"target_user_id": req.UserID, "top_up_id": req.ID, "quota": req.Remaining, "expires_at": req.ExpiresAt})
+}
+
+func finishWalletExpiryChange(c *gin.Context, err error, message, action string, fields model.AuditFields) {
 	switch {
 	case errors.Is(err, model.ErrUserQuotaPermission):
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to update users of same or higher permission level"))
@@ -212,9 +233,8 @@ func SetWalletBalanceExpiry(c *gin.Context) {
 	case err != nil:
 		common.ApiErrorT(c, "Failed to update settings")
 	default:
-		fields := model.AuditFields{"target_user_id": req.UserID, "quota": req.Amount, "expires_at": req.ExpiresAt}
-		model.RecordOperationAuditLog(c.GetInt("id"), c.GetInt("role"), "Set wallet balance expiry", c.ClientIP(),
-			"user.balance_expiry", fields, auditOperatorInfo(c), &model.AuditRequestInfo{
+		model.RecordOperationAuditLog(c.GetInt("id"), c.GetInt("role"), message, c.ClientIP(),
+			action, fields, auditOperatorInfo(c), &model.AuditRequestInfo{
 				Method: c.Request.Method, Route: c.FullPath(), Status: http.StatusOK, Success: true,
 			}, c)
 		markAuditLogged(c)

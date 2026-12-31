@@ -2688,6 +2688,8 @@
     "Expires {{time}}": "Expires {{time}}",
     "Expires at": "Expires at",
     "Expires in": "Expires in",
+    "Remove expiry": "Remove expiry",
+    "Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.": "Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.",
     "Expiry details": "Expiry details",
     "Expiry is measured from each order completion date. Historical spending was not recorded by order, so current wallet balance is estimated against the newest top-ups first. Any estimated amount already past its expiry will be deducted immediately.": "Expiry is measured from each order completion date. Historical spending was not recorded by order, so current wallet balance is estimated against the newest top-ups first. Any estimated amount already past its expiry will be deducted immediately.",
     "Explicit cache storage charges": "Explicit cache storage charges",

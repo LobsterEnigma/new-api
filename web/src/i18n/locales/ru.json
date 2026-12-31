@@ -2688,6 +2688,8 @@
     "Expires {{time}}": "Истекает {{time}}",
     "Expires at": "Истекает",
     "Expires in": "До истечения",
+    "Remove expiry": "Отменить срок действия",
+    "Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.": "Будет отменён только этот срок действия. Баланс кошелька и остальные сроки не изменятся.",
     "Expiry details": "Сроки действия",
     "Expiry is measured from each order completion date. Historical spending was not recorded by order, so current wallet balance is estimated against the newest top-ups first. Any estimated amount already past its expiry will be deducted immediately.": "Срок считается от завершения каждого заказа. Исторические расходы не связаны с заказами, поэтому баланс сначала распределяется на новые пополнения. Просроченная предполагаемая сумма будет списана сразу.",
     "Explicit cache storage charges": "Стоимость хранения явного кеша",

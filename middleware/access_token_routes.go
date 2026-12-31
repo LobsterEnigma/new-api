@@ -136,6 +136,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/user/quota-expiration":           accessTokenSessionRule,
 	"PUT /api/user/quota-expiration":           accessTokenSessionRule,
 	"PUT /api/user/quota-expiration/balance":   accessTokenSessionRule,
+	"POST /api/user/quota-expiration/cancel":   accessTokenSessionRule,
 	"POST /api/user/quota-expiration/backfill": accessTokenSessionRule,
 
 	// Gift codes and inventory are available only to interactive dashboard sessions.

@@ -32,6 +32,12 @@ function renderPlugin(enabled: boolean) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  let removed = false
+  const remove = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url !== `${endpoint}/cancel`) throw new Error(`Unexpected POST ${url}`)
+    removed = true
+    return { data: { success: true, data: true } }
+  })
   let registry = JSON.stringify([
     { id: 'quota-expiration', version: 1, enabled },
   ])
@@ -48,7 +54,7 @@ function renderPlugin(enabled: boolean) {
       const params = new URL(url, 'https://example.com').searchParams
       const second = params.has('after_id')
       const items =
-        params.get('user_id') === '18'
+        params.get('user_id') === '18' || removed
           ? []
           : [
               {
@@ -125,7 +131,7 @@ function renderPlugin(enabled: boolean) {
       <BusinessSettings />
     </QueryClientProvider>
   )
-  return { get, put, user: userEvent.setup() }
+  return { get, put, remove, user: userEvent.setup() }
 }
 
 it('loads expiration rules only while the plugin is enabled', async () => {
@@ -285,4 +291,32 @@ it('sets a date for the current balance without needing an order or a rule', asy
       expected: { balance: 5000000, revision: 11 },
     })
   )
+})
+
+it('removes only the confirmed expiry and reloads the schedule', async () => {
+  const { user, remove } = renderPlugin(true)
+  await user.click(
+    await screen.findByRole('button', { name: 'Expiry details' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.click(await dialog.findByRole('button', { name: 'Remove expiry' }))
+  const confirmation = within(await screen.findByRole('alertdialog'))
+  expect(confirmation.getByText('#first-order')).toBeVisible()
+  await user.click(confirmation.getByRole('button', { name: 'Back' }))
+  expect(remove).not.toHaveBeenCalled()
+  await user.click(await dialog.findByRole('button', { name: 'Remove expiry' }))
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Remove expiry',
+    })
+  )
+  expect(remove).toHaveBeenCalledWith(`${endpoint}/cancel`, {
+    user_id: 5,
+    id: 11,
+    quota_remaining: 500000,
+    quota_expires_at: 2000000000,
+  })
+  expect(
+    await dialog.findByText('No remaining credit with an expiry date.')
+  ).toBeVisible()
 })

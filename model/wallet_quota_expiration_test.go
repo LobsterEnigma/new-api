@@ -86,6 +86,7 @@ func TestWalletQuotaExpiryDatabaseMatrix(t *testing.T) {
 			resetBatchUpdateTestState(t)
 			checkWalletQuotaExpiryLifecycle(t)
 			checkManualBalanceExpiry(t)
+			checkWalletExpiryCancellation(t)
 		})
 	}
 }
@@ -292,4 +293,83 @@ func checkManualBalanceExpiry(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, paid.TradeNo, rows[0].TradeNo)
 	assert.EqualValues(t, 80, rows[0].QuotaRemaining)
+}
+
+func checkWalletExpiryCancellation(t *testing.T) {
+	enableWalletQuotaExpiryForTest(t, true)
+	require.NoError(t, ReplaceWalletQuotaExpiryPolicies(365, nil))
+	now := common.GetTimestamp()
+	// 500,000 units per dollar. Verify the schedule after each wallet movement.
+	for _, tc := range []struct{ spent, left, added int }{
+		{5_000_000, 39_305_000, 15_000_000},  // $88.61 - $10 + $30
+		{15_000_000, 29_305_000, 50_000_000}, // $88.61 - $30 + $100
+	} {
+		user := createReserveTestUser(t, 44_305_000)
+		snap, err := GetWalletExpirySnapshot(user.Id)
+		require.NoError(t, err)
+		req := BalanceExpiryRequest{UserID: user.Id, Amount: snap.Balance, Expected: &snap, ExpiresAt: now + 3600}
+		require.NoError(t, SetBalanceExpiry(req, common.RoleRootUser))
+		ok, err := ReserveWalletQuotaWithExpiry(user.Id, "", tc.spent, true)
+		require.NoError(t, err)
+		require.True(t, ok)
+		rows, _, err := WalletQuotaExpirySchedule(user.Id, 0, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.EqualValues(t, tc.left, rows[0].QuotaRemaining)
+		paid := seedWalletQuotaExpiryTopUp(t, user.Id, tc.added, now)
+		assert.Equal(t, tc.left+tc.added, getUserQuotaFromDB(t, user.Id))
+		rows, _, err = WalletQuotaExpirySchedule(user.Id, 0, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		assert.EqualValues(t, tc.left, rows[0].QuotaRemaining)
+		assert.Equal(t, paid.Id, rows[1].ID)
+		require.NoError(t, DB.Model(&TopUp{}).Where("id = ?", rows[0].ID).Update("quota_expires_at", now-1).Error)
+		require.ErrorIs(t, CancelWalletExpiry(CancelWalletExpiryRequest{UserID: user.Id, ID: rows[0].ID, Remaining: int64(tc.left), ExpiresAt: now - 1}, common.RoleRootUser), ErrWalletExpiryChanged)
+		result, err := ExpireDueWalletQuotaCredits(100)
+		require.NoError(t, err)
+		assert.Equal(t, []WalletQuotaExpiryResult{{UserID: user.Id, Quota: int64(tc.left)}}, result)
+		assert.Equal(t, tc.added, getUserQuotaFromDB(t, user.Id))
+	}
+
+	user := createReserveTestUser(t, 500)
+	snap, err := GetWalletExpirySnapshot(user.Id)
+	require.NoError(t, err)
+	req := BalanceExpiryRequest{UserID: user.Id, Amount: 500, Expected: &snap, ExpiresAt: now + 3600}
+	require.NoError(t, SetBalanceExpiry(req, common.RoleRootUser))
+	paid := seedWalletQuotaExpiryTopUp(t, user.Id, 80, now)
+	rows, _, err := WalletQuotaExpirySchedule(user.Id, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	cancel := CancelWalletExpiryRequest{UserID: user.Id, ID: rows[0].ID, Remaining: 500, ExpiresAt: req.ExpiresAt}
+	require.ErrorIs(t, CancelWalletExpiry(cancel, common.RoleCommonUser), ErrUserQuotaPermission)
+	other := cancel
+	other.UserID = createReserveTestUser(t, 100).Id
+	require.ErrorIs(t, CancelWalletExpiry(other, common.RoleRootUser), ErrWalletExpiryChanged)
+	ok, err := ReserveWalletQuotaWithExpiry(user.Id, "cancel-in-flight", 120, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.ErrorIs(t, CancelWalletExpiry(cancel, common.RoleRootUser), ErrWalletExpiryChanged)
+	cancel.Remaining = 380
+	snap, err = GetWalletExpirySnapshot(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, CancelWalletExpiry(cancel, common.RoleRootUser))
+	assert.Equal(t, 460, getUserQuotaFromDB(t, user.Id))
+	require.ErrorIs(t, CancelWalletExpiry(cancel, common.RoleRootUser), ErrWalletExpiryChanged)
+	req.Amount = 100
+	require.ErrorIs(t, SetBalanceExpiry(req, common.RoleRootUser), ErrWalletExpiryChanged)
+	require.NoError(t, SettleWalletQuotaWithReservation(user.Id, -120, nil, "cancel-in-flight", false))
+	assert.Equal(t, 580, getUserQuotaFromDB(t, user.Id))
+	rows, _, err = WalletQuotaExpirySchedule(user.Id, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, paid.Id, rows[0].ID)
+	assert.EqualValues(t, 80, rows[0].QuotaRemaining)
+	require.NoError(t, CancelWalletExpiry(CancelWalletExpiryRequest{UserID: user.Id, ID: paid.Id, Remaining: 80, ExpiresAt: paid.QuotaExpiresAt}, common.RoleRootUser))
+	results, err := BackfillWalletQuotaExpiry(user.Id, 365)
+	require.NoError(t, err)
+	assert.Empty(t, results)
+	rows, _, err = WalletQuotaExpirySchedule(user.Id, 0, 0)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	assert.Equal(t, 580, getUserQuotaFromDB(t, user.Id))
 }

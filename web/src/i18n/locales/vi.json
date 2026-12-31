@@ -2688,6 +2688,8 @@
     "Expires {{time}}": "Hết hạn lúc {{time}}",
     "Expires at": "Hết hạn lúc",
     "Expires in": "Còn lại",
+    "Remove expiry": "Xóa hạn sử dụng",
+    "Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.": "Chỉ xóa hạn sử dụng của khoản này. Số dư ví và các hạn sử dụng khác sẽ không thay đổi.",
     "Expiry details": "Chi tiết hết hạn",
     "Expiry is measured from each order completion date. Historical spending was not recorded by order, so current wallet balance is estimated against the newest top-ups first. Any estimated amount already past its expiry will be deducted immediately.": "Thời hạn tính từ lúc hoàn tất từng đơn. Chi tiêu cũ không gắn với từng đơn, nên số dư hiện tại được phân bổ cho các lần nạp mới nhất trước. Phần ước tính đã hết hạn sẽ bị trừ ngay.",
     "Explicit cache storage charges": "Phí lưu trữ bộ nhớ đệm tường minh",

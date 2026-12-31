@@ -142,3 +142,18 @@ export async function getQuotaExpirySchedule(
   )
   return expiryPage.parse(requireServerSuccess(res.data).data)
 }
+
+export type ExpiryEntry = z.infer<typeof expiryPage>['items'][number]
+
+export async function cancelWalletExpiry(value: {
+  user_id: number
+  id: number
+  quota_remaining: number
+  quota_expires_at: number
+}) {
+  const res = await api.post<{ success: boolean; data?: boolean }>(
+    `${endpoint}/cancel`,
+    value
+  )
+  requireServerSuccess(res.data)
+}

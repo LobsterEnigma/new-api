@@ -99,6 +99,10 @@ func ReplaceWalletQuotaExpiryPolicies(defaultDays int, overrides []WalletQuotaEx
 // no payment, cannot be fulfilled, and is excluded from order history.
 const manualBalanceStatus = "balance_expiry"
 
+// Distinguish a cancelled expiry from an undated historical payment (zero)
+// and from expired credit, which cannot be refunded.
+const cancelledWalletExpiry int64 = -1
+
 var ErrWalletExpiryChanged = errors.New("wallet balance or expiry changed")
 
 type WalletExpirySnapshot struct {
@@ -108,7 +112,9 @@ type WalletExpirySnapshot struct {
 
 func walletExpirySnapshot(tx *gorm.DB, userID, balance int) (WalletExpirySnapshot, error) {
 	snapshot := WalletExpirySnapshot{Balance: balance}
-	err := tx.Model(&TopUp{}).Where("user_id = ? AND status IN ?", userID, []string{common.TopUpStatusSuccess, manualBalanceStatus}).Select("COALESCE(MAX(id), 0)").Scan(&snapshot.Revision).Error
+	// Cancellation changes the schedule without adding an order or changing the balance.
+	err := tx.Model(&TopUp{}).Where("user_id = ? AND status IN ?", userID, []string{common.TopUpStatusSuccess, manualBalanceStatus}).
+		Select("COALESCE(MAX(id), 0) + COUNT(CASE WHEN quota_expires_at = ? THEN 1 END)", cancelledWalletExpiry).Scan(&snapshot.Revision).Error
 	return snapshot, err
 }
 
@@ -180,6 +186,39 @@ func SetBalanceExpiry(req BalanceExpiryRequest, operatorRole int) error {
 		markWalletQuotaExpiryCache(req.UserID, true)
 	}
 	return err
+}
+
+type CancelWalletExpiryRequest struct {
+	UserID    int   `json:"user_id"`
+	ID        int   `json:"id"`
+	Remaining int64 `json:"quota_remaining"`
+	ExpiresAt int64 `json:"quota_expires_at"`
+}
+
+func CancelWalletExpiry(req CancelWalletExpiryRequest, operatorRole int) error {
+	if req.UserID <= 0 || req.ID <= 0 || req.Remaining <= 0 || req.ExpiresAt <= 0 {
+		return ErrInvalidWalletQuotaExpiryPolicy
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := lockForUpdate(tx).Select("id", "role").First(&user, req.UserID).Error; err != nil {
+			return err
+		}
+		if operatorRole < common.RoleAdminUser || (operatorRole != common.RoleRootUser && operatorRole <= user.Role) {
+			return ErrUserQuotaPermission
+		}
+		result := tx.Model(&TopUp{}).
+			Where("user_id = ? AND id = ? AND status IN ?", user.Id, req.ID, []string{common.TopUpStatusSuccess, manualBalanceStatus}).
+			Where("quota_remaining = ? AND quota_expires_at = ? AND quota_expires_at > ?", req.Remaining, req.ExpiresAt, common.GetTimestamp()).
+			Updates(map[string]any{"quota_expires_at": cancelledWalletExpiry, "quota_remaining": 0})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrWalletExpiryChanged
+		}
+		return nil
+	})
 }
 
 // Only unspent, scheduled credits belong in the expiry view. Reading this
@@ -744,6 +783,15 @@ func refundWalletQuotaExpiryReservationTx(tx *gorm.DB, userID int, reservationID
 		}
 		if result.RowsAffected == 1 {
 			refunded += restore
+		} else {
+			// A cancelled lot's outstanding holds return as ordinary wallet credit.
+			var cancelled int64
+			if err := tx.Model(&TopUp{}).Where("id = ? AND user_id = ? AND quota_expires_at = ?", allocation.TopUpID, userID, cancelledWalletExpiry).Count(&cancelled).Error; err != nil {
+				return 0, err
+			}
+			if cancelled == 1 {
+				refunded += restore
+			}
 		}
 		remaining -= restore
 		if restore == allocation.Quota {

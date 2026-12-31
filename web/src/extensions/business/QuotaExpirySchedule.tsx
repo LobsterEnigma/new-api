@@ -16,9 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useInfiniteQuery } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -27,9 +33,12 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatTimestamp } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 
 import {
+  cancelWalletExpiry,
   getQuotaExpirySchedule,
+  type ExpiryEntry,
   quotaExpirationQueryKey,
   type ExpiryCursor,
 } from './quota-expiration'
@@ -41,6 +50,17 @@ export function QuotaExpirySchedule(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const client = useQueryClient()
+  const [target, setTarget] = useState<ExpiryEntry | null>(null)
+  const cancellation = useMutation({
+    mutationFn: cancelWalletExpiry,
+    onError: (error) =>
+      handleServerError(error, t('Failed to update settings')),
+    onSettled: async () => {
+      setTarget(null)
+      await client.invalidateQueries({ queryKey: quotaExpirationQueryKey })
+    },
+  })
   const schedule = useInfiniteQuery({
     queryKey: [...quotaExpirationQueryKey, 'schedule', props.user.id],
     initialPageParam: null as ExpiryCursor | null,
@@ -135,6 +155,17 @@ export function QuotaExpirySchedule(props: {
                   </>
                 )}
               </div>
+              {row.quota_expires_at > now && (
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={cancellation.isPending}
+                  onClick={() => setTarget(row)}
+                >
+                  {t('Remove expiry')}
+                </Button>
+              )}
             </li>
           ))}
         </ol>
@@ -148,6 +179,50 @@ export function QuotaExpirySchedule(props: {
         >
           {t('Load more')}
         </Button>
+      )}
+      {target && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !cancellation.isPending) setTarget(null)
+          }}
+          title={t('Remove expiry')}
+          desc={
+            <>
+              <p className='break-all'>
+                {props.user.username} #{props.user.id}
+              </p>
+              <p className='break-all'>
+                {target.manual
+                  ? t('Manual balance expiry')
+                  : `#${target.trade_no}`}
+              </p>
+              <p>
+                {t('Credit remaining')} ·{' '}
+                {formatQuotaWithCurrency(target.quota_remaining, { locale })}
+              </p>
+              <p>
+                {t('Expires at')} · {formatTimestamp(target.quota_expires_at)}
+              </p>
+              <p className='mt-2'>
+                {t(
+                  'Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.'
+                )}
+              </p>
+            </>
+          }
+          confirmText={t('Remove expiry')}
+          cancelBtnText={t('Back')}
+          isLoading={cancellation.isPending}
+          handleConfirm={() =>
+            cancellation.mutate({
+              user_id: props.user.id,
+              id: target.id,
+              quota_remaining: target.quota_remaining,
+              quota_expires_at: target.quota_expires_at,
+            })
+          }
+        />
       )}
     </Dialog>
   )

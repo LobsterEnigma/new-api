@@ -21,6 +21,7 @@ func registerBusinessExtensions(apiRouter *gin.RouterGroup) {
 	quotaExpiration.GET("", controller.GetWalletQuotaExpiration)
 	quotaExpiration.PUT("", middleware.CriticalRateLimit(), controller.UpdateWalletQuotaExpiration)
 	quotaExpiration.PUT("/balance", middleware.CriticalRateLimit(), controller.SetWalletBalanceExpiry)
+	quotaExpiration.POST("/cancel", middleware.CriticalRateLimit(), controller.CancelWalletBalanceExpiry)
 	quotaExpiration.POST("/backfill", middleware.CriticalRateLimit(), controller.BackfillWalletQuotaExpiration)
 
 	gifts := apiRouter.Group("/purchase-gifts", middleware.DisableCache())

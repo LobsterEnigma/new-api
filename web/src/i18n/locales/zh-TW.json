@@ -2688,6 +2688,8 @@
     "Expires {{time}}": "{{time}} 過期",
     "Expires at": "到期時間",
     "Expires in": "剩餘到期時間",
+    "Remove expiry": "取消到期",
+    "Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.": "只取消這筆餘額的到期日，不扣款，也不影響其他批次的到期時間。",
     "Expiry details": "到期明細",
     "Expiry is measured from each order completion date. Historical spending was not recorded by order, so current wallet balance is estimated against the newest top-ups first. Any estimated amount already past its expiry will be deducted immediately.": "有效期從每筆訂單完成時間起算。舊消費沒有逐筆記錄，因此會優先將目前錢包餘額分配給較新的儲值。估算已過期的餘額會立即扣除。",
     "Explicit cache storage charges": "顯式快取儲存費",

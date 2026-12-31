@@ -2688,6 +2688,8 @@
     "Expires {{time}}": "{{time}} に期限切れ",
     "Expires at": "有効期限",
     "Expires in": "期限まで",
+    "Remove expiry": "有効期限を解除",
+    "Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.": "この残高の有効期限のみを解除します。ウォレット残高と他の有効期限は変わりません。",
     "Expiry details": "有効期限の詳細",
     "Expiry is measured from each order completion date. Historical spending was not recorded by order, so current wallet balance is estimated against the newest top-ups first. Any estimated amount already past its expiry will be deducted immediately.": "有効期限は各注文の完了日から計算します。過去の利用額は注文ごとに記録されていないため、現在の残高を新しいチャージから順に割り当てます。期限切れと推定された残高は直ちに差し引かれます。",
     "Explicit cache storage charges": "明示的キャッシュの保存料金",

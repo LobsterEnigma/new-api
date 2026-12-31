@@ -2688,6 +2688,8 @@
     "Expires {{time}}": "Expire le {{time}}",
     "Expires at": "Expire le",
     "Expires in": "Expire dans",
+    "Remove expiry": "Retirer la date d’expiration",
+    "Only this expiry date will be removed. The wallet balance and other expiry dates will stay the same.": "Seule cette date sera retirée. Le solde du portefeuille et les autres dates d’expiration resteront inchangés.",
     "Expiry details": "Détails des expirations",
     "Expiry is measured from each order completion date. Historical spending was not recorded by order, so current wallet balance is estimated against the newest top-ups first. Any estimated amount already past its expiry will be deducted immediately.": "Le délai commence à la fin de chaque commande. Les anciennes dépenses n’étant pas liées aux commandes, le solde actuel est attribué d’abord aux recharges les plus récentes. Toute part estimée déjà expirée sera déduite immédiatement.",
     "Explicit cache storage charges": "Frais de stockage du cache explicite",
