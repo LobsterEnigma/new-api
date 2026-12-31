@@ -26,6 +26,7 @@ export const QUOTA_EXPIRATION_MAX_OVERRIDES = 500
 const daysError = 'Enter a whole number from 0 to 36,500.'
 const days = z.number().int().min(0).max(QUOTA_EXPIRATION_MAX_DAYS)
 const userRule = z.object({
+  next_expiry: z.number().int().positive().optional(),
   user_id: z.number().int().positive(),
   username: z.string(),
   days,
@@ -89,4 +90,34 @@ export async function backfillQuotaExpiration(value: {
     value
   )
   return backfillSummary.parse(requireServerSuccess(response.data).data)
+}
+
+const expiryPage = z.object({
+  now: z.number().int(),
+  has_more: z.boolean(),
+  items: z.array(
+    z.object({
+      id: z.number().int().positive(),
+      trade_no: z.string(),
+      complete_time: z.number().int(),
+      quota_expires_at: z.number().int().positive(),
+      quota_remaining: z.number().int().positive(),
+    })
+  ),
+})
+export type ExpiryCursor = { id: number; quota_expires_at: number }
+
+export async function getQuotaExpirySchedule(
+  userID: number,
+  after: ExpiryCursor | null
+) {
+  const params = new URLSearchParams({ user_id: String(userID) })
+  if (after) {
+    params.set('after_time', String(after.quota_expires_at))
+    params.set('after_id', String(after.id))
+  }
+  const res = await api.get<{ success: boolean; data?: unknown }>(
+    `${endpoint}?${params}`
+  )
+  return expiryPage.parse(requireServerSuccess(res.data).data)
 }

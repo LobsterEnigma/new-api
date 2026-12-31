@@ -95,6 +95,55 @@ func ReplaceWalletQuotaExpiryPolicies(defaultDays int, overrides []WalletQuotaEx
 	})
 }
 
+// Only unspent, scheduled credits belong in the expiry view. Reading this
+// view never runs the expiry task or recalculates dates from today's policy.
+func scheduledWalletCredits(userIDs []int) *gorm.DB {
+	return DB.Model(&TopUp{}).Where("user_id IN ? AND status = ? AND quota_expires_at > 0 AND quota_remaining > 0", userIDs, common.TopUpStatusSuccess)
+}
+
+func NextWalletQuotaExpiries(userIDs []int) (map[int]int64, error) {
+	var rows []struct {
+		UserID     int
+		NextExpiry int64
+	}
+	err := scheduledWalletCredits(userIDs).Select("user_id, MIN(quota_expires_at) AS next_expiry").Group("user_id").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	dates := make(map[int]int64, len(rows))
+	for _, row := range rows {
+		dates[row.UserID] = row.NextExpiry
+	}
+	return dates, nil
+}
+
+type WalletQuotaExpiryEntry struct {
+	ID             int    `json:"id"`
+	TradeNo        string `json:"trade_no"`
+	CompleteTime   int64  `json:"complete_time"`
+	QuotaExpiresAt int64  `json:"quota_expires_at"`
+	QuotaRemaining int64  `json:"quota_remaining"`
+}
+
+const WalletExpiryPageSize = 20
+
+func WalletQuotaExpirySchedule(userID int, afterTime int64, afterID int) ([]WalletQuotaExpiryEntry, bool, error) {
+	query := scheduledWalletCredits([]int{userID})
+	if afterTime > 0 {
+		query = query.Where("(quota_expires_at > ? OR (quota_expires_at = ? AND id > ?))", afterTime, afterTime, afterID)
+	}
+	rows := make([]WalletQuotaExpiryEntry, 0)
+	err := query.Select("id, trade_no, complete_time, quota_expires_at, quota_remaining").
+		Order("quota_expires_at asc, id asc").Limit(WalletExpiryPageSize + 1).Scan(&rows).Error
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rows) > WalletExpiryPageSize {
+		return rows[:WalletExpiryPageSize], true, nil
+	}
+	return rows, false, nil
+}
+
 type WalletQuotaExpiryBackfillResult struct {
 	UserID        int   `json:"user_id"`
 	OrdersUpdated int   `json:"orders_updated"`

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { useFieldArray, useForm, type Control } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -38,6 +39,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -52,6 +54,7 @@ import {
 } from './quota-expiration'
 import { QuotaExpirationBackfill } from './QuotaExpirationBackfill'
 import { QuotaExpirationUserSearch } from './QuotaExpirationUserSearch'
+import { QuotaExpirySchedule } from './QuotaExpirySchedule'
 
 type QuotaExpirationFormProps = {
   policy: QuotaExpirationPolicy
@@ -62,9 +65,10 @@ export function QuotaExpirationSettings(props: { disabled: boolean }) {
   const policy = useQuery({
     queryKey: quotaExpirationQueryKey,
     queryFn: getQuotaExpirationPolicy,
+    refetchInterval: 60_000,
   })
   if (policy.isPending) return <LoadingState size='sm' inline />
-  if (policy.isError) {
+  if (!policy.data) {
     return (
       <ErrorState className='min-h-32' onRetry={() => void policy.refetch()} />
     )
@@ -85,6 +89,13 @@ function QuotaExpirationForm(props: QuotaExpirationFormProps) {
       })),
     },
   })
+  const [selected, setSelected] = useState<{
+    id: number
+    username: string
+  } | null>(null)
+  const nextDates = new Map(
+    props.policy.overrides.map((rule) => [rule.user_id, rule.next_expiry])
+  )
   const overrides = useFieldArray({ control: form.control, name: 'overrides' })
   const save = useMutation({
     mutationFn: saveQuotaExpirationPolicy,
@@ -140,6 +151,27 @@ function QuotaExpirationForm(props: QuotaExpirationFormProps) {
                       <p className='text-muted-foreground text-xs'>
                         {t('User ID')} #{rule.user_id}
                       </p>
+                      {nextDates.get(rule.user_id) && (
+                        <p className='mt-1 text-xs tabular-nums'>
+                          {t('Next expiry')} ·{' '}
+                          {formatTimestampToDate(nextDates.get(rule.user_id))}
+                        </p>
+                      )}
+                      <Button
+                        type='button'
+                        variant='link'
+                        size='sm'
+                        className='h-auto px-0 text-xs'
+                        disabled={disabled}
+                        onClick={() =>
+                          setSelected({
+                            id: rule.user_id,
+                            username: rule.username,
+                          })
+                        }
+                      >
+                        {t('Expiry details')}
+                      </Button>
                     </div>
                     <QuotaExpirationDaysField
                       control={form.control}
@@ -196,12 +228,26 @@ function QuotaExpirationForm(props: QuotaExpirationFormProps) {
               {t('Save changes')}
             </Button>
           </div>
+          <div className='border-t pt-4'>
+            <QuotaExpirationUserSearch
+              label='Find expiry details for any user'
+              disabled={disabled}
+              excludedUserIds={new Set()}
+              onSelect={setSelected}
+            />
+          </div>
           <QuotaExpirationBackfill
             defaultDays={props.policy.default_days}
             disabled={disabled}
           />
         </FieldGroup>
       </form>
+      {selected && (
+        <QuotaExpirySchedule
+          user={selected}
+          onClose={() => setSelected(null)}
+        />
+      )}
     </Form>
   )
 }

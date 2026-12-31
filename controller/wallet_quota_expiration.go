@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/extensions/business"
@@ -13,7 +14,8 @@ import (
 
 type walletQuotaExpirationOverride struct {
 	model.WalletQuotaExpiryPolicy
-	Username string `json:"username"`
+	NextExpiry int64  `json:"next_expiry,omitempty"`
+	Username   string `json:"username"`
 }
 
 type walletQuotaExpirationSettings struct {
@@ -62,6 +64,11 @@ func readWalletQuotaExpirationSettings(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+		dates, err := model.NextWalletQuotaExpiries(userIDs)
+		if err != nil {
+			common.ApiErrorT(c, "Failed to load")
+			return
+		}
 		usernames := make(map[int]string, len(users))
 		for _, user := range users {
 			usernames[user.Id] = user.Username
@@ -71,6 +78,7 @@ func readWalletQuotaExpirationSettings(c *gin.Context) {
 				settings.Overrides = append(settings.Overrides, walletQuotaExpirationOverride{
 					WalletQuotaExpiryPolicy: policy,
 					Username:                username,
+					NextExpiry:              dates[policy.UserID],
 				})
 			}
 		}
@@ -79,9 +87,26 @@ func readWalletQuotaExpirationSettings(c *gin.Context) {
 }
 
 func GetWalletQuotaExpiration(c *gin.Context) {
-	if walletQuotaExpirationAvailable(c) {
-		readWalletQuotaExpirationSettings(c)
+	if !walletQuotaExpirationAvailable(c) {
+		return
 	}
+	if _, ok := c.GetQuery("user_id"); !ok {
+		readWalletQuotaExpirationSettings(c)
+		return
+	}
+	userID, err := strconv.Atoi(c.Query("user_id"))
+	afterTime, timeErr := strconv.ParseInt(c.DefaultQuery("after_time", "0"), 10, 64)
+	afterID, idErr := strconv.Atoi(c.DefaultQuery("after_id", "0"))
+	if err != nil || userID <= 0 || timeErr != nil || idErr != nil || afterTime < 0 || afterID < 0 || (afterTime == 0) != (afterID == 0) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	rows, more, err := model.WalletQuotaExpirySchedule(userID, afterTime, afterID)
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load")
+		return
+	}
+	common.ApiSuccess(c, gin.H{"items": rows, "has_more": more, "now": common.GetTimestamp()})
 }
 
 func UpdateWalletQuotaExpiration(c *gin.Context) {

@@ -22,6 +22,7 @@ import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatTimestamp } from '@/lib/format'
 
 import { BusinessSettings } from '../BusinessSettings'
 
@@ -43,13 +44,46 @@ function renderPlugin(enabled: boolean) {
         },
       }
     }
+    if (url.startsWith(`${endpoint}?user_id=`)) {
+      const params = new URL(url, 'https://example.com').searchParams
+      const second = params.has('after_id')
+      const items =
+        params.get('user_id') === '18'
+          ? []
+          : [
+              {
+                id: second ? 12 : 11,
+                trade_no: second ? 'second-order' : 'first-order',
+                complete_time: 1700000000,
+                quota_expires_at: second ? 2020000000 : 2000000000,
+                quota_remaining: second ? 1000000 : 500000,
+              },
+            ]
+      return {
+        data: {
+          success: true,
+          data: {
+            now: 1800000000,
+            items,
+            has_more: items.length > 0 && !second,
+          },
+        },
+      }
+    }
     if (url === endpoint) {
       return {
         data: {
           success: true,
           data: {
             default_days: 30,
-            overrides: [{ user_id: 5, username: 'alice', days: 14 }],
+            overrides: [
+              {
+                user_id: 5,
+                username: 'alice',
+                days: 14,
+                next_expiry: 2000000000,
+              },
+            ],
           },
         },
       }
@@ -187,4 +221,39 @@ it('requires confirmation before applying an expiry to historical top-ups', asyn
       days: 365,
     })
   )
+})
+
+it('shows the stored expiry and fetches each top-up without saving a draft rule', async () => {
+  const { get, put, user } = renderPlugin(true)
+  const days = await screen.findByLabelText('Validity (days)')
+  await user.clear(days)
+  await user.type(days, '365')
+  expect(
+    screen.getByText(`Next expiry · ${formatTimestamp(2000000000)}`)
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Expiry details' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(await dialog.findByText('#first-order')).toBeVisible()
+  expect(dialog.getByText(formatTimestamp(2000000000))).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: 'Load more' }))
+  expect(await dialog.findByText('#second-order')).toBeVisible()
+  expect(get).toHaveBeenCalledWith(
+    `${endpoint}?user_id=5&after_time=2000000000&after_id=11`
+  )
+  expect(dialog.getAllByText('Credit remaining')).toHaveLength(2)
+  expect(dialog.queryByRole('button', { name: 'Load more' })).toBeNull()
+  expect(put).not.toHaveBeenCalled()
+})
+
+it('looks up a user without adding an exception and shows an empty schedule', async () => {
+  const { user, put } = renderPlugin(true)
+  const picker = await screen.findByRole('combobox', {
+    name: 'Find expiry details for any user',
+  })
+  await user.type(picker, 'bob')
+  await user.click(await screen.findByRole('option', { name: 'bob #18' }))
+  expect(
+    await screen.findByText('No remaining credit with an expiry date.')
+  ).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
 })

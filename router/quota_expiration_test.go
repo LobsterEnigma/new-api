@@ -18,7 +18,7 @@ import (
 func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(
-		&model.UserSession{}, &model.UserAccessToken{}, &model.AuditLog{}, &model.WalletQuotaExpiryPolicy{},
+		&model.UserSession{}, &model.UserAccessToken{}, &model.AuditLog{}, &model.WalletQuotaExpiryPolicy{}, &model.TopUp{},
 	))
 	previousOptions := common.OptionMap
 	common.OptionMap = map[string]string{}
@@ -40,8 +40,9 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 
 	engine := gin.New()
 	SetApiRouter(engine)
+	query := ""
 	request := func(method, token, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "/api/user/quota-expiration", strings.NewReader(body))
+		req := httptest.NewRequest(method, "/api/user/quota-expiration"+query, strings.NewReader(body))
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -51,6 +52,7 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 		return w
 	}
 
+	query = fmt.Sprintf("?user_id=%d", member.Id)
 	validSettings := fmt.Sprintf(`{"default_days":30,"overrides":[{"user_id":%d,"days":0}]}`, member.Id)
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		for _, denial := range []struct {
@@ -70,6 +72,7 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 		}
 	}
 
+	query = ""
 	common.OptionMap["BusinessPlugins"] = `[{"id":"quota-expiration","version":1,"enabled":true}]`
 	assertSettings := func(w *httptest.ResponseRecorder, expected string) {
 		t.Helper()
@@ -99,6 +102,26 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 	}
 	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), settings)
 
+	order := model.TopUp{UserId: member.Id, TradeNo: "member-order", CompleteTime: 1700000000, QuotaExpiresAt: 2000000000, QuotaRemaining: 123, Status: common.TopUpStatusSuccess}
+	require.NoError(t, model.DB.Create(&order).Error)
+	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), strings.Replace(settings, `"username"`, `"next_expiry":2000000000,"username"`, 1))
+	query = fmt.Sprintf("?user_id=%d", member.Id)
+	w := request(http.MethodGet, adminSession.AccessToken, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	var response struct {
+		Data struct {
+			Items []model.WalletQuotaExpiryEntry `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+	require.Len(t, response.Data.Items, 1)
+	assert.Equal(t, order.TradeNo, response.Data.Items[0].TradeNo)
+	assert.Equal(t, order.QuotaRemaining, response.Data.Items[0].QuotaRemaining)
+	assert.NotContains(t, w.Body.String(), "payment_method")
+	for _, query = range []string{"?user_id=0", "?user_id=-1", "?user_id=1&after_id=42"} {
+		assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, adminSession.AccessToken, "").Code)
+	}
+	query = ""
 	require.NoError(t, model.DB.Delete(&member).Error)
 	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), `{"default_days":30,"overrides":[]}`)
 }

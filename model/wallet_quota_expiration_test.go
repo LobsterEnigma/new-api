@@ -78,6 +78,11 @@ func TestWalletQuotaExpiryDatabaseMatrix(t *testing.T) {
 				assert.NoError(t, sqlDB.Close())
 			})
 			require.NoError(t, db.AutoMigrate(models...))
+			if dialect == "sqlite" {
+				var version string
+				require.NoError(t, db.Raw("SELECT sqlite_version()").Scan(&version).Error)
+				t.Log("SQLite", version)
+			}
 			resetBatchUpdateTestState(t)
 			checkWalletQuotaExpiryLifecycle(t)
 		})
@@ -109,6 +114,31 @@ func checkWalletQuotaExpiryLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, backfilled, "re-running the backfill must not double-expire credit")
 
+	// Several payments may expire in the same second. A spent order
+	// disappearing between pages must not make us skip another order.
+	scheduleUser := createReserveTestUser(t, 0)
+	later := seedWalletQuotaExpiryTopUp(t, scheduleUser.Id, 80, backfillNow)
+	for range WalletExpiryPageSize + 1 {
+		seedWalletQuotaExpiryTopUp(t, scheduleUser.Id, 50, backfillNow-60)
+	}
+	dates, err := NextWalletQuotaExpiries([]int{scheduleUser.Id, backfillUser.Id})
+	require.NoError(t, err)
+	assert.Equal(t, map[int]int64{scheduleUser.Id: later.QuotaExpiresAt - 60, backfillUser.Id: recentOrder.CompleteTime + 365*86400}, dates)
+	page, more, err := WalletQuotaExpirySchedule(scheduleUser.Id, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, page, WalletExpiryPageSize)
+	require.True(t, more)
+	last := page[len(page)-1]
+	require.NoError(t, DB.Model(&TopUp{}).Where("id = ?", page[0].ID).Update("quota_remaining", 0).Error)
+	rest, more, err := WalletQuotaExpirySchedule(scheduleUser.Id, last.QuotaExpiresAt, last.ID)
+	require.NoError(t, err)
+	require.Len(t, rest, 2)
+	assert.False(t, more)
+	assert.Greater(t, rest[0].ID, last.ID)
+	assert.Equal(t, later.TradeNo, rest[1].TradeNo)
+	assert.Equal(t, later.QuotaExpiresAt, rest[1].QuotaExpiresAt)
+	assert.EqualValues(t, 80, rest[1].QuotaRemaining)
+
 	completed := common.GetTimestamp()
 	order := seedWalletQuotaExpiryTopUp(t, user.Id, 300, completed)
 	var credited TopUp
@@ -120,6 +150,10 @@ func checkWalletQuotaExpiryLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, reserved)
 	assert.Equal(t, 1100, getUserQuotaFromDB(t, user.Id))
+	active, _, err := WalletQuotaExpirySchedule(user.Id, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	assert.EqualValues(t, 100, active[0].QuotaRemaining)
 	require.NoError(t, SettleWalletQuotaWithReservation(user.Id, -200, nil, "refund-before-expiry", false))
 	assert.Equal(t, 1300, getUserQuotaFromDB(t, user.Id))
 	require.NoError(t, DB.First(&credited, order.Id).Error)
