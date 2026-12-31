@@ -135,6 +135,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// Wallet quota expiry settings require an interactive admin session.
 	"GET /api/user/quota-expiration":           accessTokenSessionRule,
 	"PUT /api/user/quota-expiration":           accessTokenSessionRule,
+	"PUT /api/user/quota-expiration/balance":   accessTokenSessionRule,
 	"POST /api/user/quota-expiration/backfill": accessTokenSessionRule,
 
 	// Gift codes and inventory are available only to interactive dashboard sessions.

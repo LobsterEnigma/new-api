@@ -106,7 +106,12 @@ func GetWalletQuotaExpiration(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to load")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"items": rows, "has_more": more, "now": common.GetTimestamp()})
+	snapshot, err := model.GetWalletExpirySnapshot(userID)
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load")
+		return
+	}
+	common.ApiSuccess(c, gin.H{"snapshot": snapshot, "items": rows, "has_more": more, "now": common.GetTimestamp()})
 }
 
 func UpdateWalletQuotaExpiration(c *gin.Context) {
@@ -159,6 +164,10 @@ func BackfillWalletQuotaExpiration(c *gin.Context) {
 		return
 	}
 	results, err := model.BackfillWalletQuotaExpiry(req.UserID, *req.Days)
+	if errors.Is(err, model.ErrInvalidTopUpQuota) {
+		common.ApiErrorT(c, "Cannot verify a historical order. Set the balance expiry directly.")
+		return
+	}
 	if errors.Is(err, model.ErrInvalidWalletQuotaExpiryPolicy) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
@@ -179,4 +188,36 @@ func BackfillWalletQuotaExpiration(c *gin.Context) {
 		summary.QuotaExpired += result.QuotaExpired
 	}
 	common.ApiSuccess(c, summary)
+}
+
+func SetWalletBalanceExpiry(c *gin.Context) {
+	if !walletQuotaExpirationAvailable(c) {
+		return
+	}
+	var req model.BalanceExpiryRequest
+	if err := common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &req); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	err := model.SetBalanceExpiry(req, c.GetInt("role"))
+	switch {
+	case errors.Is(err, model.ErrUserQuotaPermission):
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to update users of same or higher permission level"))
+	case errors.Is(err, model.ErrWalletExpiryChanged):
+		common.ApiErrorT(c, "Balance or expiry changed. Refresh and try again.")
+	case errors.Is(err, model.ErrInvalidWalletQuotaExpiryPolicy):
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Choose a future expiry and an amount within the balance."))
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		common.ApiErrorT(c, "User does not exist")
+	case err != nil:
+		common.ApiErrorT(c, "Failed to update settings")
+	default:
+		fields := model.AuditFields{"target_user_id": req.UserID, "quota": req.Amount, "expires_at": req.ExpiresAt}
+		model.RecordOperationAuditLog(c.GetInt("id"), c.GetInt("role"), "Set wallet balance expiry", c.ClientIP(),
+			"user.balance_expiry", fields, auditOperatorInfo(c), &model.AuditRequestInfo{
+				Method: c.Request.Method, Route: c.FullPath(), Status: http.StatusOK, Success: true,
+			}, c)
+		markAuditLogged(c)
+		common.ApiSuccess(c, true)
+	}
 }

@@ -25,7 +25,7 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 	t.Cleanup(func() { common.OptionMap = previousOptions })
 
 	admin := model.User{Username: "quota-admin", AffCode: "qadmin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
-	member := model.User{Username: "quota-member", AffCode: "qmem", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	member := model.User{Quota: 123, Username: "quota-member", AffCode: "qmem", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 	require.NoError(t, model.DB.Create(&admin).Error)
 	require.NoError(t, model.DB.Create(&member).Error)
 	adminSession, err := service.CreateLoginSession(admin.Id, "password", "", "")
@@ -52,9 +52,13 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 		return w
 	}
 
-	query = fmt.Sprintf("?user_id=%d", member.Id)
 	validSettings := fmt.Sprintf(`{"default_days":30,"overrides":[{"user_id":%d,"days":0}]}`, member.Id)
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, fmt.Sprintf("?user_id=%d", member.Id)},
+		{http.MethodPut, ""},
+		{http.MethodPut, "/balance"},
+	} {
+		query = route.path
 		for _, denial := range []struct {
 			token  string
 			status int
@@ -65,7 +69,7 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 			{adminPAT, http.StatusForbidden, "AUTH_SESSION_REQUIRED"},
 			{adminSession.AccessToken, http.StatusNotFound, "Plugin is disabled"},
 		} {
-			w := request(method, denial.token, validSettings)
+			w := request(route.method, denial.token, validSettings)
 			require.Equal(t, denial.status, w.Code, w.Body.String())
 			assert.Contains(t, w.Body.String(), denial.code)
 			assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
@@ -121,6 +125,15 @@ func TestWalletQuotaExpirationAdminRoutes(t *testing.T) {
 	for _, query = range []string{"?user_id=0", "?user_id=-1", "?user_id=1&after_id=42"} {
 		assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, adminSession.AccessToken, "").Code)
 	}
+	query = "/balance"
+	expiration := common.GetTimestamp() + 86400
+	payload := fmt.Sprintf(`{"user_id":%d,"amount":123,"expires_at":%d,"expected":{"balance":123,"revision":%d}}`, member.Id, expiration, order.Id)
+	for _, bad := range []string{strings.Replace(payload, `"amount":123`, `"amount":124`, 1), strings.Replace(payload, fmt.Sprint(expiration), "1", 1)} {
+		assert.Equal(t, 400, request(http.MethodPut, adminSession.AccessToken, bad).Code)
+	}
+	self := strings.Replace(payload, fmt.Sprintf(`"user_id":%d`, member.Id), fmt.Sprintf(`"user_id":%d`, admin.Id), 1)
+	assert.Equal(t, http.StatusForbidden, request(http.MethodPut, adminSession.AccessToken, self).Code)
+	assertSettings(request(http.MethodPut, adminSession.AccessToken, payload), "true")
 	query = ""
 	require.NoError(t, model.DB.Delete(&member).Error)
 	assertSettings(request(http.MethodGet, adminSession.AccessToken, ""), `{"default_days":30,"overrides":[]}`)

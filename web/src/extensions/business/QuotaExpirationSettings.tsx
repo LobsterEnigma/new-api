@@ -123,6 +123,14 @@ function QuotaExpirationForm(props: QuotaExpirationFormProps) {
         noValidate
       >
         <FieldGroup className='gap-5'>
+          <div className='border-b pb-4'>
+            <QuotaExpirationUserSearch
+              label='Find expiry details for any user'
+              disabled={disabled}
+              excludedUserIds={new Set()}
+              onSelect={setSelected}
+            />
+          </div>
           <QuotaExpirationDaysField
             control={form.control}
             name='default_days'
@@ -227,14 +235,6 @@ function QuotaExpirationForm(props: QuotaExpirationFormProps) {
               {save.isPending && <Spinner data-icon='inline-start' />}
               {t('Save changes')}
             </Button>
-          </div>
-          <div className='border-t pt-4'>
-            <QuotaExpirationUserSearch
-              label='Find expiry details for any user'
-              disabled={disabled}
-              excludedUserIds={new Set()}
-              onSelect={setSelected}
-            />
           </div>
           <QuotaExpirationBackfill
             defaultDays={props.policy.default_days}

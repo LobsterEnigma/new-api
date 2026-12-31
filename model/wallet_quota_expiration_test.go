@@ -69,7 +69,7 @@ func TestWalletQuotaExpiryDatabaseMatrix(t *testing.T) {
 			DB = db
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			initCol()
-			models := []any{&User{}, &TopUp{}, &WalletQuotaExpiryPolicy{}, &WalletQuotaExpiryReservation{}, &WalletQuotaExpiryAllocation{}}
+			models := []any{&User{}, &TopUp{}, &SubscriptionOrder{}, &WalletQuotaExpiryPolicy{}, &WalletQuotaExpiryReservation{}, &WalletQuotaExpiryAllocation{}}
 			t.Cleanup(func() {
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
@@ -85,6 +85,7 @@ func TestWalletQuotaExpiryDatabaseMatrix(t *testing.T) {
 			}
 			resetBatchUpdateTestState(t)
 			checkWalletQuotaExpiryLifecycle(t)
+			checkManualBalanceExpiry(t)
 		})
 	}
 }
@@ -102,6 +103,9 @@ func checkWalletQuotaExpiryLifecycle(t *testing.T) {
 	oldOrder := TopUp{UserId: backfillUser.Id, Amount: 100, CreditQuota: &oldQuota, TradeNo: "backfill-old-" + common.GetRandomString(6), Status: common.TopUpStatusSuccess, CompleteTime: backfillNow - 400*24*60*60}
 	recentOrder := TopUp{UserId: backfillUser.Id, Amount: 100, CreditQuota: &recentQuota, TradeNo: "backfill-recent-" + common.GetRandomString(6), Status: common.TopUpStatusSuccess, CompleteTime: backfillNow - 200*24*60*60}
 	require.NoError(t, DB.Create(&[]*TopUp{&oldOrder, &recentOrder}).Error)
+	subscription := SubscriptionOrder{UserId: backfillUser.Id, TradeNo: "subscription-only", Money: 25}
+	require.NoError(t, DB.Create(&subscription).Error)
+	require.NoError(t, DB.Create(&TopUp{UserId: backfillUser.Id, TradeNo: subscription.TradeNo, CompleteTime: backfillNow, Status: common.TopUpStatusSuccess}).Error)
 	backfilled, err := BackfillWalletQuotaExpiry(backfillUser.Id, 365)
 	require.NoError(t, err)
 	require.Equal(t, []WalletQuotaExpiryBackfillResult{{UserID: backfillUser.Id, OrdersUpdated: 2, QuotaAssigned: 150, QuotaExpired: 50}}, backfilled)
@@ -233,4 +237,59 @@ func checkWalletQuotaExpiryLifecycle(t *testing.T) {
 	assert.Equal(t, 15, getUserQuotaFromDB(t, rewardBuyer.Id))
 	require.NoError(t, DB.First(&rewardOrder, rewardOrder.Id).Error)
 	assert.EqualValues(t, 15, rewardOrder.QuotaRemaining)
+}
+
+func checkManualBalanceExpiry(t *testing.T) {
+	enableWalletQuotaExpiryForTest(t, true)
+	user := createReserveTestUser(t, 500)
+	now := common.GetTimestamp()
+	// An incomplete legacy payment record must not be needed to date a balance.
+	order := TopUp{UserId: user.Id, TradeNo: "ref_ambiguous", Status: common.TopUpStatusSuccess, CompleteTime: now, CreateTime: now}
+	require.NoError(t, DB.Create(&order).Error)
+	_, err := BackfillWalletQuotaExpiry(user.Id, 365)
+	require.ErrorIs(t, err, ErrInvalidTopUpQuota)
+	snap, err := GetWalletExpirySnapshot(user.Id)
+	require.NoError(t, err)
+	req := BalanceExpiryRequest{UserID: user.Id, Amount: 200, Expected: &snap, ExpiresAt: now + 3600}
+	require.NoError(t, SetBalanceExpiry(req, common.RoleRootUser))
+	require.ErrorIs(t, SetBalanceExpiry(req, common.RoleRootUser), ErrWalletExpiryChanged)
+	rows, _, err := WalletQuotaExpirySchedule(user.Id, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.True(t, rows[0].Manual)
+	assert.Empty(t, rows[0].TradeNo)
+	assert.EqualValues(t, 200, rows[0].QuotaRemaining)
+	assert.Equal(t, 500, getUserQuotaFromDB(t, user.Id))
+	payments, count, err := GetUserTopUps(user.Id, &common.PageInfo{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Len(t, payments, 1)
+	assert.EqualValues(t, 1, count)
+	assert.Equal(t, order.TradeNo, payments[0].TradeNo)
+	snap, err = GetWalletExpirySnapshot(user.Id)
+	require.NoError(t, err)
+	req.Amount = 500
+	req.ExpiresAt = now + 7200
+	require.NoError(t, SetBalanceExpiry(req, common.RoleRootUser))
+	rows, _, err = WalletQuotaExpirySchedule(user.Id, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.EqualValues(t, 500, rows[0].QuotaRemaining)
+	assert.Equal(t, req.ExpiresAt, rows[0].QuotaExpiresAt)
+	snap, err = GetWalletExpirySnapshot(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, ReplaceWalletQuotaExpiryPolicies(365, nil))
+	paid := seedWalletQuotaExpiryTopUp(t, user.Id, 80, now)
+	require.ErrorIs(t, SetBalanceExpiry(req, common.RoleRootUser), ErrWalletExpiryChanged)
+	ok, err := ReserveWalletQuotaWithExpiry(user.Id, "", 120, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, DB.Model(&TopUp{}).Where("id = ?", rows[0].ID).Update("quota_expires_at", now-1).Error)
+	_, err = ExpireDueWalletQuotaCredits(100)
+	require.NoError(t, err)
+	assert.Equal(t, 80, getUserQuotaFromDB(t, user.Id))
+	rows, _, err = WalletQuotaExpirySchedule(user.Id, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, paid.TradeNo, rows[0].TradeNo)
+	assert.EqualValues(t, 80, rows[0].QuotaRemaining)
 }

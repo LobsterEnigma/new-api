@@ -92,12 +92,33 @@ export async function backfillQuotaExpiration(value: {
   return backfillSummary.parse(requireServerSuccess(response.data).data)
 }
 
+const balanceSnapshot = z.object({
+  balance: z.number().int(),
+  revision: z.number().int().nonnegative(),
+})
+export type BalanceSnapshot = z.infer<typeof balanceSnapshot>
+
+export async function setBalanceExpiry(value: {
+  user_id: number
+  amount: number
+  expires_at: number
+  expected: BalanceSnapshot
+}) {
+  const res = await api.put<{ success: boolean; data?: boolean }>(
+    `${endpoint}/balance`,
+    value
+  )
+  requireServerSuccess(res.data)
+}
+
 const expiryPage = z.object({
+  snapshot: balanceSnapshot,
   now: z.number().int(),
   has_more: z.boolean(),
   items: z.array(
     z.object({
       id: z.number().int().positive(),
+      manual: z.boolean().optional(),
       trade_no: z.string(),
       complete_time: z.number().int(),
       quota_expires_at: z.number().int().positive(),

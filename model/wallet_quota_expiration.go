@@ -95,10 +95,97 @@ func ReplaceWalletQuotaExpiryPolicies(defaultDays int, overrides []WalletQuotaEx
 	})
 }
 
+// A manual lot shares the existing expiry, debit and refund ledger. It has
+// no payment, cannot be fulfilled, and is excluded from order history.
+const manualBalanceStatus = "balance_expiry"
+
+var ErrWalletExpiryChanged = errors.New("wallet balance or expiry changed")
+
+type WalletExpirySnapshot struct {
+	Balance  int `json:"balance"`
+	Revision int `json:"revision"`
+}
+
+func walletExpirySnapshot(tx *gorm.DB, userID, balance int) (WalletExpirySnapshot, error) {
+	snapshot := WalletExpirySnapshot{Balance: balance}
+	err := tx.Model(&TopUp{}).Where("user_id = ? AND status IN ?", userID, []string{common.TopUpStatusSuccess, manualBalanceStatus}).Select("COALESCE(MAX(id), 0)").Scan(&snapshot.Revision).Error
+	return snapshot, err
+}
+
+func GetWalletExpirySnapshot(userID int) (WalletExpirySnapshot, error) {
+	var user User
+	if err := DB.Select("id", "quota").First(&user, userID).Error; err != nil {
+		return WalletExpirySnapshot{}, err
+	}
+	return walletExpirySnapshot(DB, userID, user.Quota)
+}
+
+type BalanceExpiryRequest struct {
+	UserID    int                   `json:"user_id"`
+	Amount    int                   `json:"amount"`
+	ExpiresAt int64                 `json:"expires_at"`
+	Expected  *WalletExpirySnapshot `json:"expected"`
+}
+
+func SetBalanceExpiry(req BalanceExpiryRequest, operatorRole int) error {
+	if req.UserID <= 0 || req.Amount <= 0 || req.Amount > common.MaxWalletQuota || req.Expected == nil || req.Amount > req.Expected.Balance {
+		return ErrInvalidWalletQuotaExpiryPolicy
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := lockForUpdate(tx).Select("id", "quota", "role", "wallet_quota_expiry_tracked").First(&user, req.UserID).Error; err != nil {
+			return err
+		}
+		if operatorRole < common.RoleAdminUser || (operatorRole != common.RoleRootUser && operatorRole <= user.Role) {
+			return ErrUserQuotaPermission
+		}
+		now := common.GetTimestamp()
+		if req.ExpiresAt <= now || req.ExpiresAt > now+int64(MaxWalletQuotaExpiryDays)*86400 {
+			return ErrInvalidWalletQuotaExpiryPolicy
+		}
+		snapshot, err := walletExpirySnapshot(tx, user.Id, user.Quota)
+		if err != nil {
+			return err
+		}
+		if snapshot != *req.Expected {
+			return ErrWalletExpiryChanged
+		}
+		// Never extend credit already due for removal while the expiry worker catches up.
+		var due int64
+		if err := tx.Model(&TopUp{}).Where("user_id = ? AND quota_remaining > 0 AND quota_expires_at > 0 AND quota_expires_at <= ?", user.Id, now).Count(&due).Error; err != nil {
+			return err
+		}
+		if due > 0 {
+			return ErrWalletExpiryChanged
+		}
+		// Allocate unscheduled funds first, then move the earliest expiring credit.
+		// Never change the wallet total, payment amounts or outstanding reservations.
+		if err := reconcileWalletLotsWithBalanceTx(tx, user.Id, int64(user.Quota-req.Amount)); err != nil {
+			return err
+		}
+		lot := TopUp{
+			UserId: user.Id, Status: manualBalanceStatus,
+			TradeNo:    "balance-expiry-" + common.GetRandomString(32),
+			CreateTime: now, QuotaExpiresAt: req.ExpiresAt, QuotaRemaining: int64(req.Amount),
+		}
+		if err := tx.Create(&lot).Error; err != nil {
+			return err
+		}
+		if !user.WalletQuotaExpiryTracked {
+			return tx.Model(&user).Update("wallet_quota_expiry_tracked", true).Error
+		}
+		return nil
+	})
+	if err == nil {
+		markWalletQuotaExpiryCache(req.UserID, true)
+	}
+	return err
+}
+
 // Only unspent, scheduled credits belong in the expiry view. Reading this
 // view never runs the expiry task or recalculates dates from today's policy.
 func scheduledWalletCredits(userIDs []int) *gorm.DB {
-	return DB.Model(&TopUp{}).Where("user_id IN ? AND status = ? AND quota_expires_at > 0 AND quota_remaining > 0", userIDs, common.TopUpStatusSuccess)
+	return DB.Model(&TopUp{}).Where("user_id IN ? AND status IN ? AND quota_expires_at > 0 AND quota_remaining > 0", userIDs, []string{common.TopUpStatusSuccess, manualBalanceStatus})
 }
 
 func NextWalletQuotaExpiries(userIDs []int) (map[int]int64, error) {
@@ -118,6 +205,8 @@ func NextWalletQuotaExpiries(userIDs []int) (map[int]int64, error) {
 }
 
 type WalletQuotaExpiryEntry struct {
+	Status         string `json:"-"`
+	Manual         bool   `json:"manual,omitempty" gorm:"-"`
 	ID             int    `json:"id"`
 	TradeNo        string `json:"trade_no"`
 	CompleteTime   int64  `json:"complete_time"`
@@ -133,10 +222,16 @@ func WalletQuotaExpirySchedule(userID int, afterTime int64, afterID int) ([]Wall
 		query = query.Where("(quota_expires_at > ? OR (quota_expires_at = ? AND id > ?))", afterTime, afterTime, afterID)
 	}
 	rows := make([]WalletQuotaExpiryEntry, 0)
-	err := query.Select("id, trade_no, complete_time, quota_expires_at, quota_remaining").
+	err := query.Select("id, status, trade_no, complete_time, quota_expires_at, quota_remaining").
 		Order("quota_expires_at asc, id asc").Limit(WalletExpiryPageSize + 1).Scan(&rows).Error
 	if err != nil {
 		return nil, false, err
+	}
+	for i := range rows {
+		if rows[i].Status == manualBalanceStatus {
+			rows[i].Manual = true
+			rows[i].TradeNo = ""
+		}
 	}
 	if len(rows) > WalletExpiryPageSize {
 		return rows[:WalletExpiryPageSize], true, nil
@@ -151,6 +246,12 @@ type WalletQuotaExpiryBackfillResult struct {
 	QuotaExpired  int64 `json:"quota_expired"`
 }
 
+// Subscription purchases also have payment-history rows, but never credited the wallet.
+func historicalWalletOrders(tx *gorm.DB) *gorm.DB {
+	subscriptions := tx.Model(&SubscriptionOrder{}).Select("trade_no").Where("trade_no IS NOT NULL")
+	return tx.Model(&TopUp{}).Where("status = ? AND complete_time > 0 AND quota_expires_at = 0", common.TopUpStatusSuccess).Where("trade_no NOT IN (?)", subscriptions)
+}
+
 // BackfillWalletQuotaExpiry applies a manually selected validity period to
 // successful historical top-ups that do not yet have an expiry. For each
 // wallet, its current balance is assigned to the newest eligible top-ups
@@ -160,8 +261,7 @@ func BackfillWalletQuotaExpiry(userID, days int) ([]WalletQuotaExpiryBackfillRes
 		return nil, ErrInvalidWalletQuotaExpiryPolicy
 	}
 	var userIDs []int
-	query := DB.Model(&TopUp{}).Distinct("user_id").
-		Where("status = ? AND complete_time > 0 AND quota_expires_at = 0", common.TopUpStatusSuccess)
+	query := historicalWalletOrders(DB).Distinct("user_id")
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	} else {
@@ -198,8 +298,7 @@ func backfillWalletQuotaExpiryUser(userID, days int) (WalletQuotaExpiryBackfillR
 			return err
 		}
 		var lots []TopUp
-		if err := lockForUpdate(tx).
-			Where("user_id = ? AND status = ? AND complete_time > 0 AND quota_expires_at = 0", userID, common.TopUpStatusSuccess).
+		if err := lockForUpdate(historicalWalletOrders(tx)).Where("user_id = ?", userID).
 			Order("complete_time desc, id desc").Find(&lots).Error; err != nil {
 			return err
 		}
@@ -217,7 +316,7 @@ func backfillWalletQuotaExpiryUser(userID, days int) (WalletQuotaExpiryBackfillR
 		for _, lot := range lots {
 			quota, err := lot.creditedQuota()
 			if err != nil || quota <= 0 {
-				return ErrInvalidWalletQuotaExpiryPolicy
+				return ErrInvalidTopUpQuota
 			}
 			expiresAt := lot.CompleteTime + int64(days)*int64((24*time.Hour)/time.Second)
 			if expiresAt < lot.CompleteTime {

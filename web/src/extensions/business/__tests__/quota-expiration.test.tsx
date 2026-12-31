@@ -64,6 +64,7 @@ function renderPlugin(enabled: boolean) {
           success: true,
           data: {
             now: 1800000000,
+            snapshot: { balance: 5000000, revision: 11 },
             items,
             has_more: items.length > 0 && !second,
           },
@@ -99,6 +100,9 @@ function renderPlugin(enabled: boolean) {
     throw new Error(`Unexpected GET ${url}`)
   })
   const put = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
+    if (url === `${endpoint}/balance`) {
+      return { data: { success: true, data: true } }
+    }
     if (url === '/api/option/') {
       registry = (body as { value: string }).value
       return { data: { success: true } }
@@ -256,4 +260,29 @@ it('looks up a user without adding an exception and shows an empty schedule', as
     await screen.findByText('No remaining credit with an expiry date.')
   ).toBeVisible()
   expect(put).not.toHaveBeenCalled()
+})
+
+it('sets a date for the current balance without needing an order or a rule', async () => {
+  const { user, put } = renderPlugin(true)
+  const picker = await screen.findByRole('combobox', {
+    name: 'Find expiry details for any user',
+  })
+  await user.type(picker, 'bob')
+  await user.click(await screen.findByRole('option', { name: 'bob #18' }))
+  const date = await screen.findByLabelText('Expires at')
+  const apply = screen.getByRole('button', { name: 'Set balance expiry' })
+  expect(apply).toBeDisabled()
+  await user.type(date, '2032-05-20')
+  await user.click(apply)
+  const confirm = within(await screen.findByRole('alertdialog'))
+  expect(put).not.toHaveBeenCalled()
+  await user.click(confirm.getByRole('button', { name: 'Apply expiry' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(`${endpoint}/balance`, {
+      user_id: 18,
+      amount: 5000000,
+      expires_at: new Date(2032, 4, 21).getTime() / 1000,
+      expected: { balance: 5000000, revision: 11 },
+    })
+  )
 })

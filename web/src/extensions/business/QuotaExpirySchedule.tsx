@@ -33,6 +33,7 @@ import {
   quotaExpirationQueryKey,
   type ExpiryCursor,
 } from './quota-expiration'
+import { WalletBalanceExpiry } from './WalletBalanceExpiry'
 
 export function QuotaExpirySchedule(props: {
   user: { id: number; username: string }
@@ -84,6 +85,13 @@ export function QuotaExpirySchedule(props: {
           onRetry={() => void schedule.refetch()}
         />
       )}
+      {schedule.isSuccess && (
+        <WalletBalanceExpiry
+          user={props.user}
+          snapshot={schedule.data.pages[0].snapshot}
+          now={now}
+        />
+      )}
       {schedule.isSuccess && entries?.length === 0 && (
         <EmptyState
           className='min-h-32'
@@ -116,10 +124,16 @@ export function QuotaExpirySchedule(props: {
                 </div>
               </div>
               <div className='text-muted-foreground flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs'>
-                <span>
-                  {t('Top-up time')} · {formatTimestamp(row.complete_time)}
-                </span>
-                <span className='break-all'>#{row.trade_no}</span>
+                {row.manual ? (
+                  <span>{t('Manual balance expiry')}</span>
+                ) : (
+                  <>
+                    <span>
+                      {t('Top-up time')} · {formatTimestamp(row.complete_time)}
+                    </span>
+                    <span className='break-all'>#{row.trade_no}</span>
+                  </>
+                )}
               </div>
             </li>
           ))}
