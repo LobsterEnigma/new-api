@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
+import { GroupSaleBanner } from '@/extensions/business/SalePrice'
 
 import {
   LoadingSkeleton,
@@ -46,6 +47,7 @@ export function Pricing() {
     models,
     vendors,
     groupRatio,
+    groupSales,
     usableGroup,
     endpointMap,
     autoGroups,
@@ -192,6 +194,7 @@ export function Pricing() {
                 'Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.'
               )}
             </p>
+            <GroupSaleBanner sales={groupSales} />
             <SearchBar
               value={searchInput}
               onChange={setSearchInput}

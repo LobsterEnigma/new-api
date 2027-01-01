@@ -109,25 +109,18 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	textOutTokens := usage.OutputTokenDetails.TextTokens
 	audioInputTokens := usage.InputTokenDetails.AudioTokens
 	audioOutTokens := usage.OutputTokenDetails.AudioTokens
-	groupRatio := ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
+	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
 	modelRatio := relayInfo.PriceData.ModelRatio
 	if modelRatio == 0 {
 		modelRatio, _, _ = ratio_setting.GetModelRatio(modelName)
 	}
 
-	autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup)
-	if exists {
-		groupRatio = ratio_setting.GetGroupRatio(autoGroup.(string))
-		logger.LogDebug(ctx, "final group ratio: %f", groupRatio)
+	if autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup); exists && autoGroup.(string) != relayInfo.UsingGroup {
 		relayInfo.UsingGroup = autoGroup.(string)
+		groupRatio = GetUserGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
+	} else if !relayInfo.PriceData.GroupRatioInfo.Promotion {
+		groupRatio = GetUserGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
 	}
-
-	actualGroupRatio := groupRatio
-	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
-	if ok {
-		actualGroupRatio = userGroupRatio
-	}
-
 	quotaInfo := QuotaInfo{
 		InputDetails: TokenDetails{
 			TextTokens:  textInputTokens,
@@ -140,7 +133,7 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		ModelName:  modelName,
 		UsePrice:   relayInfo.UsePrice,
 		ModelRatio: modelRatio,
-		GroupRatio: actualGroupRatio,
+		GroupRatio: groupRatio,
 	}
 
 	quota, clamp := calculateAudioQuota(quotaInfo)

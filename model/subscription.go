@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/samber/hot"
 	"github.com/shopspring/decimal"
@@ -820,6 +821,10 @@ func calcSubscriptionBalanceQuota(priceAmount float64) (int, error) {
 
 // PurchaseSubscriptionWithBalance creates a subscription by deducting the user's wallet quota.
 func PurchaseSubscriptionWithBalance(userId int, planId int) error {
+	return PurchaseSubscriptionAtPrice(userId, planId, nil)
+}
+
+func PurchaseSubscriptionAtPrice(userId int, planId int, expected *float64) error {
 	if userId <= 0 || planId <= 0 {
 		return errors.New("invalid userId or planId")
 	}
@@ -844,11 +849,6 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return common.NewMessage("This plan does not allow balance redemption")
 		}
 
-		requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount)
-		if err != nil {
-			return err
-		}
-
 		var user User
 		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
 			return err
@@ -857,6 +857,14 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return errSubscriptionPurchaseGroup()
 		}
 		now := common.GetTimestamp()
+		price, err := business.SubscriptionPrice(strconv.Itoa(planId), plan.PriceAmount, expected, now)
+		if err != nil {
+			return err
+		}
+		requiredQuota, err := calcSubscriptionBalanceQuota(price)
+		if err != nil {
+			return err
+		}
 		if user.WalletQuotaExpiryTracked && requiredQuota > 0 {
 			expiredQuota, err = expireUserWalletQuotaTx(tx, userId, now)
 			if err != nil {
@@ -893,7 +901,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		order := &SubscriptionOrder{
 			UserId:          userId,
 			PlanId:          plan.Id,
-			Money:           plan.PriceAmount,
+			Money:           price,
 			TradeNo:         tradeNo,
 			PaymentMethod:   PaymentMethodBalance,
 			PaymentProvider: PaymentProviderBalance,
@@ -912,7 +920,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		}
 
 		logPlanTitle = plan.Title
-		logMoney = plan.PriceAmount
+		logMoney = price
 		chargedQuota = requiredQuota
 		if subscription.PrevUserGroup != "" {
 			upgradeGroup = strings.TrimSpace(subscription.UpgradeGroup)

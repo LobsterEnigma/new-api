@@ -23,6 +23,7 @@ import {
 } from '@/components/page-transition'
 import { ProfileStudio } from '@/extensions/business/ProfileStudio'
 import { activePlugins } from '@/extensions/business/registry'
+import { YearReview } from '@/extensions/business/YearReview'
 import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -60,6 +61,7 @@ function DefaultProfile() {
     <Main>
       <div className='min-h-0 flex-1 overflow-auto px-3 py-3 sm:px-4 sm:py-6'>
         <CardStaggerContainer className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-6'>
+          <YearReview />
           <CardStaggerItem>
             <ProfileHeader profile={profile} loading={loading} />
           </CardStaggerItem>

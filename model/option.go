@@ -238,6 +238,46 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == business.GroupOffers || key == business.PlanOffers {
+		plans := key == business.PlanOffers
+		offers, err := business.ParseOffers(value, plans)
+		if err != nil {
+			return err
+		}
+		regular := ratio_setting.GetGroupRatioCopy()
+		if plans && len(offers) > 0 {
+			ids := make([]int, 0, len(offers))
+			for target := range offers {
+				id, err := strconv.Atoi(target)
+				if err != nil || id <= 0 || strconv.Itoa(id) != target {
+					return common.NewMessage("Invalid parameters")
+				}
+				ids = append(ids, id)
+			}
+			var rows []SubscriptionPlan
+			if err := DB.Select("id", "price_amount").Where("id IN ?", ids).Find(&rows).Error; err != nil {
+				return err
+			}
+			regular = make(map[string]float64, len(rows))
+			for _, row := range rows {
+				regular[strconv.Itoa(row.Id)] = row.PriceAmount
+			}
+		}
+		common.OptionMapRWMutex.RLock()
+		previous := common.OptionMap[key]
+		common.OptionMapRWMutex.RUnlock()
+		existing, _ := business.ParseOffers(previous, plans)
+		for target, offer := range offers {
+			// A deleted plan must not prevent editing unrelated promotions.
+			if existing[target] == offer {
+				continue
+			}
+			if target == "auto" || offer.Price >= regular[target] {
+				return common.NewMessage("Sale price must be positive and below the regular price.")
+			}
+		}
+		return nil
+	}
 	if key == business.OptionKey {
 		_, err := business.Parse(value)
 		return err

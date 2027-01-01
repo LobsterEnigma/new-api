@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Check, ChevronsUpDown } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -34,6 +34,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { GroupSaleLabel } from '@/extensions/business/SalePrice'
+import { GroupSalesContext } from '@/extensions/business/sales'
 import { useMediaQuery } from '@/hooks'
 import { cn } from '@/lib/utils'
 
@@ -70,6 +72,8 @@ export function ApiKeyGroupCombobox({
   const [searchValue, setSearchValue] = useState('')
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const selectedOption = options.find((option) => option.value === value)
+  const sales = useContext(GroupSalesContext)
+  const selectedSale = selectedOption && sales.get(selectedOption.value)
   const isAutoSelected = selectedOption?.value === 'auto'
 
   const filteredOptions = useMemo(() => {
@@ -123,6 +127,7 @@ export function ApiKeyGroupCombobox({
             <span className='block truncate font-medium'>
               {selectedOption?.label || placeholder || t('Select a group')}
             </span>
+            <GroupSaleLabel sale={selectedSale} />
             {selectedOption?.desc && (
               <span className='text-muted-foreground block truncate text-[11px] sm:text-xs'>
                 {selectedOption.desc}
@@ -131,7 +136,7 @@ export function ApiKeyGroupCombobox({
           </span>
           <span className='hidden sm:block'>
             <GroupRatioBadge
-              ratio={selectedOption?.ratio}
+              ratio={selectedSale ? undefined : selectedOption?.ratio}
               isAuto={isAutoSelected}
               shouldReduceMotion={shouldReduceMotion}
             />
@@ -191,6 +196,7 @@ export function ApiKeyGroupCombobox({
                       <span className='block truncate font-medium'>
                         {option.label}
                       </span>
+                      <GroupSaleLabel sale={sales.get(option.value)} />
                       {option.desc && (
                         <span className='text-muted-foreground block truncate text-xs'>
                           {option.desc}
@@ -198,7 +204,7 @@ export function ApiKeyGroupCombobox({
                       )}
                     </span>
                     <GroupRatioBadge
-                      ratio={option.ratio}
+                      ratio={sales.has(option.value) ? undefined : option.ratio}
                       isAuto={isAutoOption}
                       shouldReduceMotion={shouldReduceMotion}
                     />

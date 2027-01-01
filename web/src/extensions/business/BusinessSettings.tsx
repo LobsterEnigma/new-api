@@ -37,6 +37,7 @@ import {
   readRegistry,
   type Registry,
 } from './registry'
+import { SaleSettings } from './SaleSettings'
 
 export function BusinessSettings() {
   const { t } = useTranslation()
@@ -75,7 +76,11 @@ export function BusinessSettings() {
     'topup-history': t('User top-up records'),
     'quota-expiration': t('Top-up quota expiration'),
     'purchase-gifts': t('Purchase gifts'),
+    'subscription-sale': t('Limited-time subscription prices'),
+    'group-sale': t('Limited-time group rates'),
     'subscription-epay-cny': t('Epay subscription prices in CNY'),
+    'reading-overview': t('Overview · Daily reading'),
+    'year-review': t('Year in review'),
     'profile-ui': t('Profile studio'),
   }
   return (
@@ -203,6 +208,14 @@ export function BusinessSettings() {
                 )}
               </p>
             )}
+            {(id === 'subscription-sale' || id === 'group-sale') &&
+              plugin?.enabled && (
+                <SaleSettings
+                  plans={id === 'subscription-sale'}
+                  options={options.data?.data}
+                  disabled={busy}
+                />
+              )}
             {id === 'subscription-epay-cny' && (
               <p className='text-muted-foreground text-sm'>
                 {t(

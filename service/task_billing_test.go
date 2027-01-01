@@ -1987,3 +1987,14 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletedTaskRetainsPromotionalGroupRate(t *testing.T) {
+	previous := ratio_setting.ModelRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"test-model":1}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previous)) })
+	task := &model.Task{Group: "default"}
+	task.PrivateData.BillingContext = &model.TaskBillingContext{OriginModelName: "test-model", GroupPromotion: true, GroupRatio: 0.45}
+	charge := taskChargeFromTokens(task, 100)
+	require.NotNil(t, charge)
+	assert.Equal(t, 45, charge.quota)
+}

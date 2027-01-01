@@ -17,8 +17,10 @@ import (
 // ---- Shared types ----
 
 type SubscriptionPlanDTO struct {
-	Plan    model.SubscriptionPlan `json:"plan"`
-	EpayCNY string                 `json:"epay_cny,omitempty"`
+	Sale       *business.Offer        `json:"sale,omitempty"`
+	ServerTime int64                  `json:"server_time,omitempty"`
+	Plan       model.SubscriptionPlan `json:"plan"`
+	EpayCNY    string                 `json:"epay_cny,omitempty"`
 }
 
 func subscriptionPlanDTO(plan model.SubscriptionPlan, showEpayCNY bool) SubscriptionPlanDTO {
@@ -35,7 +37,8 @@ type BillingPreferenceRequest struct {
 }
 
 type SubscriptionBalancePayRequest struct {
-	PlanId int `json:"plan_id"`
+	ExpectedPrice *float64 `json:"expected_price"`
+	PlanId        int      `json:"plan_id"`
 }
 
 // ---- User APIs ----
@@ -60,13 +63,20 @@ func GetSubscriptionPlans(c *gin.Context) {
 			return
 		}
 	}
+	offers := business.Offers(business.PlanSale)
+	now := common.GetTimestamp()
 	showEpayCNY := businessPluginEnabled(business.SubscriptionEpayCNY)
 	result := make([]SubscriptionPlanDTO, 0, len(plans))
 	for _, p := range plans {
 		if !p.PurchaseGroups.Allows(userGroup) {
 			continue
 		}
-		result = append(result, subscriptionPlanDTO(p, showEpayCNY))
+		dto := subscriptionPlanDTO(p, showEpayCNY)
+		if offer, ok := offers[strconv.Itoa(p.Id)]; ok && offer.Ends > now && offer.Price < p.PriceAmount {
+			dto.Sale = &offer
+			dto.ServerTime = now
+		}
+		result = append(result, dto)
 	}
 	common.ApiSuccess(c, result)
 }
@@ -130,7 +140,7 @@ func SubscriptionRequestBalancePay(c *gin.Context) {
 		return
 	}
 
-	if err := model.PurchaseSubscriptionWithBalance(userId, req.PlanId); err != nil {
+	if err := model.PurchaseSubscriptionAtPrice(userId, req.PlanId, req.ExpectedPrice); err != nil {
 		common.ApiError(c, err)
 		return
 	}

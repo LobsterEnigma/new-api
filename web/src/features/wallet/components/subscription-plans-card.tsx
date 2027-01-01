@@ -51,7 +51,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { formatSubscriptionPrice } from '@/extensions/business/subscription-price'
+import { SalePrice } from '@/extensions/business/SalePrice'
+import { activeSale, saleDelay } from '@/extensions/business/sales'
 import { Subscriptions } from '@/extensions/wallet/Subscriptions'
 import {
   getPublicPlans,
@@ -132,7 +133,6 @@ export function SubscriptionPlansCard({
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
 
-  const [purchaseOpen, setPurchaseOpen] = useState(false)
   const [selectedPlan, setSelectedPlan] = useState<PlanRecord | null>(null)
 
   const enableStripe = !!topupInfo?.enable_stripe_topup
@@ -148,13 +148,37 @@ export function SubscriptionPlansCard({
     try {
       const res = requireServerSuccess(await getPublicPlans())
       if (res.success) {
-        setPlans(res.data || [])
+        const refreshed = res.data || []
+        setPlans(refreshed)
+        setSelectedPlan((previous) => {
+          if (!previous) return null
+          const current = refreshed.find((p) => p.plan.id === previous.plan.id)
+          if (
+            !current ||
+            activeSale(current, true)?.price !==
+              activeSale(previous, true)?.price ||
+            current.plan.price_amount !== previous.plan.price_amount
+          ) {
+            return null
+          }
+          return current
+        })
       }
     } catch (error) {
       handleServerError(error)
       setPlans([])
     }
   }, [])
+
+  useEffect(() => {
+    const delay = plans.reduce(
+      (next, p) => Math.min(next, saleDelay(p.sale, p.server_time)),
+      Infinity
+    )
+    if (!Number.isFinite(delay)) return
+    const timer = setTimeout(() => void fetchPlans(), delay)
+    return () => clearTimeout(timer)
+  }, [plans, fetchPlans])
 
   const fetchSelfSubscription = useCallback(async () => {
     try {
@@ -191,7 +215,7 @@ export function SubscriptionPlansCard({
   const handleRefresh = async () => {
     setRefreshing(true)
     try {
-      await fetchSelfSubscription()
+      await Promise.all([fetchPlans(), fetchSelfSubscription()])
     } finally {
       setRefreshing(false)
     }
@@ -400,18 +424,18 @@ export function SubscriptionPlansCard({
     enableOnlineTopUp && epayMethods.some((m) => m.type !== 'waffo_pancake')
   const buy = (p: PlanRecord) => {
     setSelectedPlan(p)
-    setPurchaseOpen(true)
   }
   const dialog = (
     <SubscriptionPurchaseDialog
-      open={purchaseOpen}
+      open={!!selectedPlan}
       onOpenChange={(open) => {
-        setPurchaseOpen(open)
         if (!open) {
+          setSelectedPlan(null)
           fetchSelfSubscription()
         }
       }}
       plan={selectedPlan}
+      onPriceRefresh={fetchPlans}
       enableStripe={enableStripe}
       enableCreem={enableCreem}
       enableWaffoPancake={enableWaffoPancake}
@@ -436,6 +460,7 @@ export function SubscriptionPlansCard({
       <>
         <Subscriptions
           epayAvailable={epayAvailable}
+          pancakeAvailable={enableWaffoPancake}
           records={allSubscriptions}
           plans={plans}
           counts={planPurchaseCountMap}
@@ -670,7 +695,7 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = formatSubscriptionPrice(p, epayAvailable)
+
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0
@@ -725,7 +750,18 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        {price}
+                        <SalePrice
+                          record={p}
+                          epay={epayAvailable}
+                          eligible={
+                            epayAvailable ||
+                            plan.allow_balance_pay !== false ||
+                            !!(
+                              enableWaffoPancake &&
+                              plan.waffo_pancake_product_id
+                            )
+                          }
+                        />
                       </span>
                     </div>
 

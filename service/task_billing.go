@@ -460,16 +460,15 @@ func taskChargeFromTokens(task *model.Task, totalTokens int) *taskCompletionChar
 		return nil
 	}
 
-	groupRatio := ratio_setting.GetGroupRatio(group)
-	userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
-
+	// Honor the price captured at submission even after a sale ends.
 	var finalGroupRatio float64
-	if hasUserGroupRatio {
-		finalGroupRatio = userGroupRatio
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.GroupPromotion && bc.GroupRatio > 0 {
+		finalGroupRatio = bc.GroupRatio
+	} else if special, ok := ratio_setting.GetGroupGroupRatio(group, group); ok {
+		finalGroupRatio = special
 	} else {
-		finalGroupRatio = groupRatio
+		finalGroupRatio = ratio_setting.GetGroupRatio(group)
 	}
-
 	// 计算 OtherRatios 乘积（视频折扣、时长等）
 	otherMultiplier := 1.0
 	if priceData := taskBillingContextPriceData(task.PrivateData.BillingContext); priceData != nil {

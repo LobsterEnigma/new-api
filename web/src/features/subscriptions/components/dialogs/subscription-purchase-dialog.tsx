@@ -27,7 +27,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
-import { formatSubscriptionPrice } from '@/extensions/business/subscription-price'
+import { SalePrice } from '@/extensions/business/SalePrice'
+import { activeSale } from '@/extensions/business/sales'
 import { submitPaymentForm } from '@/features/wallet/lib'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { formatQuota } from '@/lib/format'
@@ -61,6 +62,7 @@ interface Props {
   purchaseLimit?: number
   purchaseCount?: number
   userQuota?: number
+  onPriceRefresh?: () => Promise<void>
   onPurchaseSuccess?: () => void | Promise<void>
 }
 
@@ -91,15 +93,24 @@ export function SubscriptionPurchaseDialog(props: Props) {
     hasEpay &&
     props.epayMethods?.some((m) => m.type !== 'waffo_pancake')
   )
-  const price = formatSubscriptionPrice(props.plan, showEpayCNY)
+  const eligible =
+    !!hasEpay || !!hasWaffoPancake || plan.allow_balance_pay !== false
+  const sale = activeSale(props.plan, eligible)
+  const price = sale?.price ?? plan.price_amount
+  const checkout = {
+    plan_id: plan.id,
+    ...(props.plan.sale ? { expected_price: price } : {}),
+  }
+  const refreshSale = () => {
+    if (!checkout.expected_price) return
+    props.onOpenChange(false)
+    void props.onPriceRefresh?.()
+  }
   const quotaPerUnit =
     currency?.quotaPerUnit && currency.quotaPerUnit > 0
       ? currency.quotaPerUnit
       : DEFAULT_CURRENCY_CONFIG.quotaPerUnit
-  const balanceCost = Math.max(
-    0,
-    Math.ceil(Number(plan.price_amount || 0) * quotaPerUnit)
-  )
+  const balanceCost = Math.max(0, Math.ceil(Number(price || 0) * quotaPerUnit))
   const userQuota = Math.max(0, Number(props.userQuota || 0))
   const allowBalancePay = plan.allow_balance_pay !== false
   const insufficientBalance = userQuota < balanceCost
@@ -148,15 +159,17 @@ export function SubscriptionPurchaseDialog(props: Props) {
   const handlePayWaffoPancake = async () => {
     setPaying(true)
     try {
-      const res = await paySubscriptionWaffoPancake({ plan_id: plan.id })
+      const res = await paySubscriptionWaffoPancake(checkout)
       if (res.message === 'success' && res.data?.checkout_url) {
         toast.success(t('Redirecting to payment page...'))
         window.location.href = res.data.checkout_url
       } else {
         handleServerError(res, t('Payment request failed'))
+        refreshSale()
       }
     } catch (error) {
       handleServerError(error, t('Payment request failed'))
+      refreshSale()
     } finally {
       setPaying(false)
     }
@@ -170,7 +183,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
     setPaying(true)
     try {
       const res = await paySubscriptionEpay({
-        plan_id: plan.id,
+        ...checkout,
         payment_method: selectedEpayMethod,
       })
       if (res.message === 'success' && res.url) {
@@ -182,9 +195,11 @@ export function SubscriptionPurchaseDialog(props: Props) {
         props.onOpenChange(false)
       } else {
         handleServerError(res, t('Payment request failed'))
+        refreshSale()
       }
     } catch (error) {
       handleServerError(error, t('Payment request failed'))
+      refreshSale()
     } finally {
       setPaying(false)
     }
@@ -197,16 +212,18 @@ export function SubscriptionPurchaseDialog(props: Props) {
     }
     setPaying(true)
     try {
-      const res = await paySubscriptionBalance({ plan_id: plan.id })
+      const res = await paySubscriptionBalance(checkout)
       if (res.success) {
         toast.success(t('Subscription purchased successfully'))
         void props.onPurchaseSuccess?.()
         props.onOpenChange(false)
       } else {
         handleServerError(res, t('Payment request failed'))
+        refreshSale()
       }
     } catch (error) {
       handleServerError(error, t('Payment request failed'))
+      refreshSale()
     } finally {
       setPaying(false)
     }
@@ -288,7 +305,13 @@ export function SubscriptionPurchaseDialog(props: Props) {
             <span className='text-sm font-medium'>
               {showEpayCNY ? t('Epay price (CNY)') : t('Amount Due')}
             </span>
-            <span className='text-primary text-lg font-bold'>{price}</span>
+            <span className='text-primary text-lg font-bold'>
+              <SalePrice
+                record={props.plan}
+                eligible={eligible}
+                epay={showEpayCNY}
+              />
+            </span>
           </div>
         </div>
 
@@ -339,6 +362,13 @@ export function SubscriptionPurchaseDialog(props: Props) {
             <p className='text-muted-foreground text-xs'>
               {t('Select payment method')}
             </p>
+            {sale && (hasStripe || hasCreem) && (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Discounts apply to balance, Epay and Waffo Pancake. Stripe and Creem use their own prices.'
+                )}
+              </p>
+            )}
             {(hasStripe || hasCreem || hasWaffoPancake) && (
               <div className='grid grid-cols-2 gap-2 sm:flex'>
                 {hasStripe && (

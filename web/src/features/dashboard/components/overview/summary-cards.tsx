@@ -19,11 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, Flame, ShieldCheck, TrendingDown } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
+import { ReadingOverview } from '@/extensions/business/ReadingOverview'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useUsageMetrics } from '@/features/dashboard/hooks/use-dashboard-config'
 import type { QuotaDataItem } from '@/features/dashboard/types'
@@ -94,13 +95,28 @@ const HEALTH_CONFIG: Record<
   },
 }
 
-export function SummaryCards() {
+export function SummaryCards({ reading = false }: { reading?: boolean } = {}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const metrics = useUsageMetrics()
   const user = useAuthStore((state) => state.auth.user)
 
-  const summaryTimeRange = useMemo(() => dashboardTimeRange(1), [])
+  const [summaryTimeRange, setSummaryTimeRange] = useState(() =>
+    dashboardTimeRange(1)
+  )
+  useEffect(() => {
+    if (!reading) return
+    const update = () => {
+      if (!document.hidden) setSummaryTimeRange(dashboardTimeRange(1))
+    }
+    // Hourly records only need a new range when the hour changes.
+    const timer = window.setTimeout(update, 3600000 - (Date.now() % 3600000))
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', update)
+    }
+  }, [reading, summaryTimeRange])
   const remainQuota = Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
   const requestCount = Number(user?.request_count ?? 0)
@@ -112,17 +128,20 @@ export function SummaryCards() {
       'summary-sparklines',
       user?.id,
       summaryTimeRange.start_timestamp,
-      summaryTimeRange.end_timestamp,
+      reading ? 'reading' : summaryTimeRange.end_timestamp,
     ],
     queryFn: async () =>
       requireServerSuccess(
         await getUserQuotaDates({
           start_timestamp: summaryTimeRange.start_timestamp,
-          end_timestamp: summaryTimeRange.end_timestamp,
+          end_timestamp: reading
+            ? Math.floor(Date.now() / 1000)
+            : summaryTimeRange.end_timestamp,
           default_time: 'hour',
         })
       ),
     staleTime: 60 * 1000,
+    refetchInterval: reading ? 60000 : false,
   })
 
   const { totals, hours } = useMemo(
@@ -170,9 +189,21 @@ export function SummaryCards() {
     },
   ] as const
 
-  return (
-    <div className='bg-card overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border shadow-xs'>
-      <div className='grid xl:grid-cols-[minmax(0,1fr)_19rem]'>
+  const summary = (
+    <div
+      className={
+        reading
+          ? 'overflow-hidden rounded-[1.6rem] border border-indigo-950/10 bg-gradient-to-br from-[#fffcf7] to-[#f6f6fc] shadow-sm dark:border-white/10 dark:from-[#1c1929] dark:to-[#151828]'
+          : 'bg-card overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border shadow-xs'
+      }
+    >
+      <div
+        className={
+          reading
+            ? 'grid lg:grid-cols-[minmax(0,1fr)_18rem]'
+            : 'grid xl:grid-cols-[minmax(0,1fr)_19rem]'
+        }
+      >
         <div className='flex min-w-0 flex-col gap-3 p-3 sm:p-5'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <h3 className='text-sm font-semibold sm:text-base'>
@@ -186,7 +217,11 @@ export function SummaryCards() {
             {items.map((item) => (
               <StaggerItem
                 key={item.key}
-                className='bg-background/60 min-w-0 rounded-[min(1.25rem,var(--radius)*2.25)] border px-2.5 py-2 sm:p-3'
+                className={
+                  reading
+                    ? 'min-w-0 border-r border-indigo-900/10 py-3 pr-1 last:border-0 sm:pr-5 dark:border-white/10'
+                    : 'bg-background/60 min-w-0 rounded-[min(1.25rem,var(--radius)*2.25)] border px-2.5 py-2 sm:p-3'
+                }
               >
                 <StatCard
                   title={metrics[item.key].title}
@@ -237,7 +272,13 @@ export function SummaryCards() {
           )}
         </div>
 
-        <div className='flex flex-col justify-between gap-3 border-t bg-[linear-gradient(135deg,color-mix(in_oklch,var(--overview-accent-2)_12%,var(--background))_0%,color-mix(in_oklch,oklch(0.82_0.04_155)_8%,var(--background))_48%,color-mix(in_oklch,var(--overview-accent-1)_7%,var(--background))_100%)] p-3 sm:gap-4 sm:p-5 xl:border-t-0 xl:border-l'>
+        <div
+          className={
+            reading
+              ? 'flex flex-col justify-between gap-3 bg-[#eae4f1]/55 p-5 dark:bg-[#322842]/65'
+              : 'flex flex-col justify-between gap-3 border-t bg-[linear-gradient(135deg,color-mix(in_oklch,var(--overview-accent-2)_12%,var(--background))_0%,color-mix(in_oklch,oklch(0.82_0.04_155)_8%,var(--background))_48%,color-mix(in_oklch,var(--overview-accent-1)_7%,var(--background))_100%)] p-3 sm:gap-4 sm:p-5 xl:border-t-0 xl:border-l'
+          }
+        >
           <div className='flex flex-col gap-2 sm:gap-3'>
             <div className='flex items-center justify-between'>
               <span className='text-muted-foreground text-xs font-medium'>
@@ -306,12 +347,30 @@ export function SummaryCards() {
               <UsageCount value={requestCount} />
             </span>
           </div>
-          <Button className='justify-between' render={<Link to='/wallet' />}>
+          <Button
+            className={
+              reading
+                ? 'justify-between rounded-xl bg-[#26213c] text-[#ffedd3] hover:bg-[#393255] dark:bg-[#ffdfaf] dark:text-[#261e37] dark:hover:bg-[#fff0d6]'
+                : 'justify-between'
+            }
+            render={<Link to='/wallet' />}
+          >
             <span>{t('Wallet')}</span>
             <ArrowRight data-icon='inline-end' />
           </Button>
         </div>
       </div>
     </div>
+  )
+  if (!reading) return summary
+  return (
+    <>
+      <ReadingOverview
+        rows={usageTrendQuery.data?.data}
+        now={summaryTimeRange.end_timestamp}
+        failed={usageTrendQuery.isError}
+      />
+      {summary}
+    </>
   )
 }

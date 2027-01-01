@@ -27,6 +27,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { ReadingOverview } from '@/extensions/business/ReadingOverview'
 import type { UsageRange } from '@/features/dashboard/types'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
@@ -120,4 +121,36 @@ it('preserves lifetime totals and withholds balance projections until the report
   expect(screen.queryByText('No recent usage')).not.toBeInTheDocument()
   await userEvent.click(retry)
   expect(await screen.findByText('No recent usage')).toBeVisible()
+})
+
+it('compares only today’s Beijing usage with plays and distinguishes empty and unavailable data', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { business_plugins: [] } },
+  })
+  const start = Date.parse('2026-12-31T16:00:00Z') / 1000
+  const rows = [
+    { created_at: start - 3600, token_used: 90000 },
+    { created_at: start, token_used: 37000, cache_read_tokens: 25000 },
+    { created_at: start, token_used: 800 },
+  ]
+  const view = (data: typeof rows, failed = false) => (
+    <QueryClientProvider client={client}>
+      <ReadingOverview rows={data} now={start} failed={failed} />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(rows))
+  expect(screen.getByText('About 94% of Hamlet.')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Switch book' }))
+  expect(
+    screen.getByText('Enough to read Macbeth about 1.67 times.')
+  ).toBeVisible()
+  rerender(view([]))
+  expect(
+    screen.getByText('Your first page of the day is waiting.')
+  ).toBeVisible()
+  rerender(view([], true))
+  expect(screen.getByText('Loading failed')).toBeVisible()
+  expect(
+    screen.queryByText('Your first page of the day is waiting.')
+  ).not.toBeInTheDocument()
 })

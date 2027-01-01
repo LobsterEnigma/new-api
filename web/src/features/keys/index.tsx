@@ -16,9 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import {
+  GroupSalesContext,
+  saleDelay,
+  type GroupSale,
+} from '@/extensions/business/sales'
+import { getUserGroups } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
@@ -27,6 +36,33 @@ import { ApiKeysTable } from './components/api-keys-table'
 
 export function ApiKeys() {
   const { t } = useTranslation()
+  const { data } = useQuery({
+    queryKey: ['user-groups'],
+    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    refetchOnMount: 'always',
+    refetchInterval: (query) => {
+      const delay = Object.values(query.state.data?.data ?? {}).reduce(
+        (next, g) => Math.min(next, saleDelay(g.sale, g.sale?.server_time)),
+        Infinity
+      )
+      return Number.isFinite(delay)
+        ? Math.max(1000, delay - (Date.now() - query.state.dataUpdatedAt))
+        : false
+    },
+  })
+  const sales = useMemo(() => {
+    const active = new Map<string, GroupSale>()
+    for (const [name, { sale }] of Object.entries(data?.data ?? {})) {
+      if (
+        sale &&
+        sale.starts <= sale.server_time &&
+        sale.server_time < sale.ends
+      ) {
+        active.set(name, sale)
+      }
+    }
+    return active
+  }, [data])
   return (
     <ApiKeysProvider>
       <SectionPageLayout fixedContent>
@@ -39,7 +75,9 @@ export function ApiKeys() {
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
-      <ApiKeysDialogs />
+      <GroupSalesContext.Provider value={sales}>
+        <ApiKeysDialogs />
+      </GroupSalesContext.Provider>
     </ApiKeysProvider>
   )
 }

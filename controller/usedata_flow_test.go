@@ -133,3 +133,39 @@ func TestGetUserFlowQuotaDatesRejectsInvalidTimeRange(t *testing.T) {
 	require.False(t, payload.Success)
 	require.Equal(t, "invalid start_timestamp", payload.Message)
 }
+
+func TestYearReviewSelfOnly(t *testing.T) {
+	setupFlowControllerTestDB(t)
+	require.NoError(t, model.DB.Create(&[]model.QuotaData{
+		{UserID: 1, CreatedAt: 1770000000, ModelName: "mine", Count: 1, TokenUsed: 100},
+		{UserID: 2, CreatedAt: 1770000000, ModelName: "other", Count: 1, TokenUsed: 500},
+	}).Error)
+	common.OptionMapRWMutex.Lock()
+	before := common.OptionMap
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() { common.OptionMapRWMutex.Lock(); common.OptionMap = before; common.OptionMapRWMutex.Unlock() })
+	for _, enabled := range []bool{false, true} {
+		if enabled {
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap["BusinessPlugins"] = `[{"id":"year-review","version":1,"enabled":true}]`
+			common.OptionMapRWMutex.Unlock()
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/data/self/year-review?user_id=2", nil)
+		c.Set("id", 1)
+		GetYearReview(c)
+		if !enabled {
+			require.Equal(t, http.StatusNotFound, w.Code)
+			continue
+		}
+		require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+		var response struct {
+			Data model.YearReview `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		require.Equal(t, int64(100), response.Data.Tokens)
+		require.NotContains(t, w.Body.String(), "other")
+	}
+}

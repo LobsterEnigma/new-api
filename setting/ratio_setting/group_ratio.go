@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/types"
 )
@@ -117,4 +118,33 @@ func CheckGroupRatio(jsonStr string) error {
 		}
 	}
 	return nil
+}
+
+// GroupOffer describes the rate the viewer would pay without the promotion.
+type GroupOffer struct {
+	business.Offer
+	Regular    float64 `json:"regular"`
+	ServerTime int64   `json:"server_time"`
+}
+
+// QuoteGroupRatio is shared by request pricing and public group listings.
+// A lower negotiated rate, including a free group, always wins.
+func QuoteGroupRatio(userGroup, group string, now int64) (float64, bool, *GroupOffer) {
+	ratio, special := GetGroupGroupRatio(userGroup, group)
+	if !special {
+		ratio = GetGroupRatio(group)
+	}
+	offer, ok := business.Offers(business.GroupSale)[group]
+	if !ok || offer.Ends <= now || offer.Price >= ratio || group == "auto" {
+		return ratio, special, nil
+	}
+	base, exists := groupRatioMap.Get(group)
+	if !exists || offer.Price >= base {
+		return ratio, special, nil
+	}
+	quote := &GroupOffer{Offer: offer, Regular: ratio, ServerTime: now}
+	if offer.Active(now) {
+		ratio = offer.Price
+	}
+	return ratio, special, quote
 }

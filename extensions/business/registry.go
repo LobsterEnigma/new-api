@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
+const YearReview = "year-review"
 const OptionKey = "BusinessPlugins"
 const Subscription = "subscription-enhancer"
 const Maintenance = "maintenance-mode"
@@ -19,7 +20,7 @@ const PurchaseGifts = "purchase-gifts"
 var pluginIDs = [...]string{
 	"draw", "gift", "rebate", Subscription, "profile-ui", "usage-ui",
 	"api-keys-ui", "marketplace-ui", "overview-ui", Maintenance, TopUpHistory,
-	QuotaExpiration, PurchaseGifts, SubscriptionEpayCNY,
+	QuotaExpiration, PurchaseGifts, SubscriptionEpayCNY, PlanSale, GroupSale, YearReview, "reading-overview",
 }
 
 type Manifest struct {

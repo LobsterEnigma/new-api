@@ -399,3 +399,42 @@ func TestSubscriptionAllowedGroupsAcrossRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestSubscriptionSaleEpay(t *testing.T) {
+	db := setupSubscriptionGroupTest(t)
+	setupEpayCallbackTest(t)
+	model.DB = db
+	operation_setting.EpayKey = "test-only"
+	operation_setting.GetPaymentSetting().EpaySignType = "MD5"
+	plan := model.SubscriptionPlan{Title: "Sale", PriceAmount: 10, Currency: "USD", Enabled: true}
+	require.NoError(t, db.Create(&plan).Error)
+	now := common.GetTimestamp()
+	common.OptionMapRWMutex.Lock()
+	previous := common.OptionMap
+	common.OptionMap = map[string]string{
+		"BusinessPlugins":        `[{"id":"subscription-sale","version":1,"enabled":true},{"id":"subscription-epay-cny","version":1,"enabled":true}]`,
+		"SubscriptionSaleOffers": fmt.Sprintf(`{"%d":{"price":4.5,"starts":1,"ends":%d}}`, plan.Id, now+3600),
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() { common.OptionMapRWMutex.Lock(); common.OptionMap = previous; common.OptionMapRWMutex.Unlock() })
+	response := callSubscriptionHandler(t, GetSubscriptionPlans, 1, 0, "")
+	require.Equal(t, true, response["success"])
+	records := response["data"].([]any)
+	require.Len(t, records, 1)
+	record := records[0].(map[string]any)
+	assert.Equal(t, "10.00", record["epay_cny"])
+	assert.Equal(t, 4.5, record["sale"].(map[string]any)["price"])
+	body := fmt.Sprintf(`{"plan_id":%d,"expected_price":4.5,"payment_method":"alipay"}`, plan.Id)
+	response = callSubscriptionHandler(t, SubscriptionRequestEpay, 1, 0, body)
+	require.Equal(t, "success", response["message"])
+	assert.Equal(t, "4.50", response["data"].(map[string]any)["money"])
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap["SubscriptionSaleOffers"] = fmt.Sprintf(`{"%d":{"price":4.5,"starts":1,"ends":%d}}`, plan.Id, now)
+	common.OptionMapRWMutex.Unlock()
+	response = callSubscriptionHandler(t, SubscriptionRequestEpay, 1, 0, body)
+	assert.Equal(t, false, response["success"])
+	var orders []model.SubscriptionOrder
+	require.NoError(t, db.Find(&orders).Error)
+	require.Len(t, orders, 1)
+	assert.Equal(t, 4.5, orders[0].Money)
+}

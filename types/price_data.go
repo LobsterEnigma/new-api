@@ -16,6 +16,7 @@ const (
 )
 
 type GroupRatioInfo struct {
+	Promotion         bool `json:"promotion,omitempty"`
 	GroupRatio        float64
 	GroupSpecialRatio float64
 	HasSpecialRatio   bool

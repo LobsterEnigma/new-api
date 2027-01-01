@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { Sale } from '@/extensions/business/sales'
+
 // ============================================================================
 // Subscription Plan Schema & Types
 // ============================================================================
@@ -52,6 +54,8 @@ export type SubscriptionPlan = z.infer<typeof subscriptionPlanSchema>
 
 export interface PlanRecord {
   epay_cny?: string
+  sale?: Sale
+  server_time?: number
   plan: SubscriptionPlan
 }
 
@@ -94,6 +98,7 @@ export interface PlanPayload {
 }
 
 export interface SubscriptionPayRequest {
+  expected_price?: number
   plan_id: number
   payment_method?: string
 }

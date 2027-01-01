@@ -46,18 +46,13 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
 
-	// check user group special ratio
-	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
-	if ok {
-		// user group special ratio
-		groupRatioInfo.GroupSpecialRatio = userGroupRatio
-		groupRatioInfo.GroupRatio = userGroupRatio
+	ratio, special, offer := ratio_setting.QuoteGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup, common.GetTimestamp())
+	groupRatioInfo.Promotion = offer != nil && offer.Active(offer.ServerTime)
+	groupRatioInfo.GroupRatio = ratio
+	if special {
+		groupRatioInfo.GroupSpecialRatio = ratio
 		groupRatioInfo.HasSpecialRatio = true
-	} else {
-		// normal group ratio
-		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
-
 	return groupRatioInfo
 }
 

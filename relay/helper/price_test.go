@@ -802,3 +802,43 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestLimitedGroupRate(t *testing.T) {
+	previousGroups := ratio_setting.GroupRatio2JSONString()
+	previousSpecial := ratio_setting.GroupGroupRatio2JSONString()
+	previousOptions := common.OptionMap
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(previousSpecial))
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"X":0.65,"Y":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip":{"X":0.3}}`))
+	now := common.GetTimestamp()
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = map[string]string{"BusinessPlugins": `[{"id":"group-sale","enabled":true,"version":1}]`, "GroupSaleOffers": fmt.Sprintf(`{"X":{"price":0.45,"starts":%d,"ends":%d}}`, now-10, now+3600)}
+	common.OptionMapRWMutex.Unlock()
+	for _, tc := range []struct {
+		at   int64
+		want float64
+	}{{now - 11, 0.65}, {now - 10, 0.45}, {now + 3599, 0.45}, {now + 3600, 0.65}} {
+		ratio, _, _ := ratio_setting.QuoteGroupRatio("default", "X", tc.at)
+		assert.Equal(t, tc.want, ratio)
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Set("auto_group", "X")
+	info := &relaycommon.RelayInfo{UserGroup: "default", UsingGroup: "auto"}
+	quote := HandleGroupRatio(ctx, info)
+	assert.Equal(t, 0.45, quote.GroupRatio)
+	assert.True(t, quote.Promotion)
+	assert.Equal(t, 0.65, ratio_setting.GetGroupRatioCopy()["X"])
+	assert.Equal(t, 1.0, service.GetUserGroupRatio("default", "Y"))
+	info.UserGroup = "vip"
+	assert.Equal(t, 0.3, HandleGroupRatio(ctx, info).GroupRatio)
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap["BusinessPlugins"] = "[]"
+	common.OptionMapRWMutex.Unlock()
+	assert.Equal(t, 0.65, service.GetUserGroupRatio("default", "X"))
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -19,8 +20,9 @@ import (
 )
 
 type SubscriptionEpayPayRequest struct {
-	PlanId        int    `json:"plan_id"`
-	PaymentMethod string `json:"payment_method"`
+	ExpectedPrice *float64 `json:"expected_price"`
+	PlanId        int      `json:"plan_id"`
+	PaymentMethod string   `json:"payment_method"`
 }
 
 // Subscription prices are submitted as entered, without a wallet exchange rate.
@@ -50,10 +52,6 @@ func SubscriptionRequestEpay(c *gin.Context) {
 	}
 	if err := plan.CheckPurchaseGroup(c.GetInt("id")); err != nil {
 		common.ApiError(c, err)
-		return
-	}
-	if plan.PriceAmount < 0.01 {
-		common.ApiErrorT(c, "Plan amount is too low")
 		return
 	}
 	if !operation_setting.ContainsPayMethod(req.PaymentMethod) {
@@ -95,14 +93,24 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		return
 	}
 
+	now := common.GetTimestamp()
+	price, err := business.SubscriptionPrice(strconv.Itoa(plan.Id), plan.PriceAmount, req.ExpectedPrice, now)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if price < 0.01 {
+		common.ApiErrorT(c, "Plan amount is too low")
+		return
+	}
 	order := &model.SubscriptionOrder{
 		UserId:          userId,
 		PlanId:          plan.Id,
-		Money:           plan.PriceAmount,
+		Money:           price,
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: model.PaymentProviderEpay,
-		CreateTime:      time.Now().Unix(),
+		CreateTime:      now,
 		Status:          common.TopUpStatusPending,
 	}
 	if err := order.Insert(); err != nil {
@@ -113,7 +121,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		Type:           req.PaymentMethod,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("SUB:%s", plan.Title),
-		Money:          subscriptionEpayAmount(plan.PriceAmount),
+		Money:          subscriptionEpayAmount(price),
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,

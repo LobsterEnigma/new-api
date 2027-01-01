@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -346,6 +347,47 @@ func TestPurchaseGiftMatchesSubscriptionPlan(t *testing.T) {
 	assert.Equal(t, "PLAN-CODE", owned[0].Code)
 }
 
+func TestSubscriptionSaleCheckout(t *testing.T) {
+	setupPurchaseGiftTest(t, false)
+	require.NoError(t, DB.AutoMigrate(&SystemTask{}, &User{}, &TopUp{}, &SubscriptionOrder{}, &UserSubscription{}, &Log{}))
+	require.NoError(t, PurgeSubscriptionPlanCache())
+	t.Cleanup(func() { require.NoError(t, PurgeSubscriptionPlanCache()) })
+	plan := SubscriptionPlan{Title: "Sale", PriceAmount: 10, DurationUnit: "day", DurationValue: 1, Enabled: true}
+	require.NoError(t, DB.Create(&plan).Error)
+	user := User{Username: "sale-buyer", AffCode: "sale-buyer", Quota: 10_000_000, Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&user).Error)
+	previous := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = previous })
+	now := common.GetTimestamp()
+	raw := fmt.Sprintf(`{"%d":{"price":4.5,"starts":%d,"ends":%d}}`, plan.Id, now-1, now+3600)
+	require.NoError(t, UpdateOption(business.OptionKey, `[{"id":"subscription-sale","enabled":true,"version":1}]`))
+	for _, invalid := range []string{"0", "-1", "10", "11", "4.501"} {
+		require.Error(t, UpdateOption(business.PlanOffers, strings.Replace(raw, "4.5", invalid, 1)))
+	}
+	require.NoError(t, UpdateOption(business.PlanOffers, raw))
+	for _, tc := range []struct {
+		at       int64
+		expected float64
+	}{{now - 2, 10}, {now - 1, 4.5}, {now + 3599, 4.5}, {now + 3600, 10}} {
+		actual, err := business.SubscriptionPrice(fmt.Sprint(plan.Id), 10, nil, tc.at)
+		require.NoError(t, err)
+		assert.Equal(t, tc.expected, actual)
+	}
+	sale := 4.5
+	require.Error(t, PurchaseSubscriptionAtPrice(user.Id, plan.Id, common.GetPointer(0.01)))
+	require.NoError(t, PurchaseSubscriptionAtPrice(user.Id, plan.Id, &sale))
+	assert.Equal(t, 7_750_000, getUserQuotaFromDB(t, user.Id))
+	var order SubscriptionOrder
+	require.NoError(t, DB.First(&order).Error)
+	assert.Equal(t, 4.5, order.Money)
+	require.NoError(t, UpdateOption(business.OptionKey, "[]"))
+	require.Error(t, PurchaseSubscriptionAtPrice(user.Id, plan.Id, &sale))
+	assert.Equal(t, 7_750_000, getUserQuotaFromDB(t, user.Id))
+	require.NoError(t, PurchaseSubscriptionWithBalance(user.Id, plan.Id))
+	assert.Equal(t, 2_750_000, getUserQuotaFromDB(t, user.Id))
+}
+
 func TestPurchaseGiftDeliveryFromPaidOrders(t *testing.T) {
 	setupPurchaseGiftTest(t, true)
 	require.NoError(t, DB.AutoMigrate(&User{}, &TopUp{}, &SubscriptionOrder{}, &UserSubscription{}, &Log{}))
@@ -465,4 +507,27 @@ func TestPurchaseGiftConcurrentTopUpsWithOneCodeBothCreditTheirWallets(t *testin
 	assert.EqualValues(t, 0, admin[0].AvailableCodes)
 	assert.EqualValues(t, 1, admin[0].ClaimedCodes)
 	assert.EqualValues(t, 1, admin[0].SoldOutOrders)
+}
+
+func TestYearReview(t *testing.T) {
+	setupPurchaseGiftTest(t, false)
+	require.NoError(t, DB.AutoMigrate(&QuotaData{}))
+	const start int64 = 1767196800 // 2026-01-01 00:00 UTC+8
+	const end = start + 365*86400
+	entries := []QuotaData{
+		{UserID: 7, CreatedAt: start - 3600, Count: 100, TokenUsed: 500},
+		{UserID: 8, CreatedAt: start, Count: 200, TokenUsed: 999, ModelName: "private"},
+		{UserID: 7, CreatedAt: start, Count: 2, TokenUsed: 20, ModelName: "A"},
+		{UserID: 7, CreatedAt: start + 3600, Count: 1, TokenUsed: 200, ModelName: "B"},
+		{UserID: 7, CreatedAt: start + 86400, Count: 1, TokenUsed: 30, ModelName: "A"},
+		{UserID: 7, CreatedAt: end - 3600, Count: 1, TokenUsed: 40, ModelName: "B"},
+		{UserID: 7, CreatedAt: end, Count: 500, TokenUsed: 900, ModelName: "C"},
+	}
+	require.NoError(t, DB.Create(&entries).Error)
+	report, err := GetYearReview(t.Context(), 7, 2026)
+	require.NoError(t, err)
+	assert.Equal(t, YearReview{Year: 2026, ActiveDays: 3, Streak: 2, Requests: 5, Tokens: 290, Monthly: [12]int64{0: 250, 11: 40}, ModelCount: 2, Favorites: []ReviewModel{{"A", 3, 50}, {"B", 2, 240}}}, report)
+	empty, err := GetYearReview(t.Context(), 9, 2026)
+	require.NoError(t, err)
+	assert.Equal(t, YearReview{Year: 2026, Favorites: []ReviewModel{}}, empty)
 }

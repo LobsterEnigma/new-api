@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
@@ -122,4 +123,18 @@ func GetUserFlowQuotaDates(c *gin.Context) {
 		"data":    dates,
 	})
 	return
+}
+
+func GetYearReview(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	if !businessPluginEnabled(business.YearReview) {
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Plugin is disabled"))
+		return
+	}
+	report, err := model.GetYearReview(c.Request.Context(), c.GetInt("id"), 2026)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, report)
 }

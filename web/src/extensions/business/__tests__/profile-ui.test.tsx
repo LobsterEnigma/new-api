@@ -87,6 +87,20 @@ beforeEach(() => {
 })
 
 describe('switchable profile screen', () => {
+  it.each(
+    [[], ['profile-ui'], ['year-review'], ['year-review', 'profile-ui']].map(
+      (plugins) => ({ plugins })
+    )
+  )('gates the annual review independently with $plugins', ({ plugins }) => {
+    vi.mocked(useStatus).mockReturnValue({
+      status: { business_plugins: plugins },
+      loading: false,
+      error: null,
+    } as ReturnType<typeof useStatus>)
+    render(<Profile />)
+    const entry = screen.queryByRole('button', { name: /Year in review/ })
+    expect(!!entry).toBe(plugins.includes('year-review'))
+  })
   it('shows redesigned account details and navigable settings when enabled', async () => {
     vi.mocked(useStatus).mockReturnValue({
       status: { business_plugins: ['profile-ui'] },

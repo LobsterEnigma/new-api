@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
+import { saleDelay } from '@/extensions/business/sales'
 import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -31,6 +32,17 @@ export function usePricingData(enabled = true) {
     queryKey: ['pricing'],
     queryFn: async () => requireServerSuccess(await getPricing()),
     staleTime: 5 * 60 * 1000,
+    refetchOnMount: 'always',
+    refetchInterval: (query) => {
+      const sales = Object.values(query.state.data?.group_sales ?? {})
+      const delay = sales.reduce(
+        (next, s) => Math.min(next, saleDelay(s, s.server_time)),
+        Infinity
+      )
+      return Number.isFinite(delay)
+        ? Math.max(1000, delay - (Date.now() - query.state.dataUpdatedAt))
+        : false
+    },
     enabled,
   })
 
@@ -68,6 +80,7 @@ export function usePricingData(enabled = true) {
     models,
     vendors: data?.vendors ?? [],
     groupRatio: data?.group_ratio ?? {},
+    groupSales: data?.group_sales,
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
