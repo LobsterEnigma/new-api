@@ -13,12 +13,13 @@ const Subscription = "subscription-enhancer"
 const Maintenance = "maintenance-mode"
 const TopUpHistory = "topup-history"
 const QuotaExpiration = "quota-expiration"
+const SubscriptionEpayCNY = "subscription-epay-cny"
 const PurchaseGifts = "purchase-gifts"
 
 var pluginIDs = [...]string{
 	"draw", "gift", "rebate", Subscription, "profile-ui", "usage-ui",
 	"api-keys-ui", "marketplace-ui", "overview-ui", Maintenance, TopUpHistory,
-	QuotaExpiration, PurchaseGifts,
+	QuotaExpiration, PurchaseGifts, SubscriptionEpayCNY,
 }
 
 type Manifest struct {

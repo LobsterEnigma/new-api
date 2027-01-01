@@ -51,6 +51,7 @@ export const subscriptionPlanSchema = z.object({
 export type SubscriptionPlan = z.infer<typeof subscriptionPlanSchema>
 
 export interface PlanRecord {
+  epay_cny?: string
   plan: SubscriptionPlan
 }
 

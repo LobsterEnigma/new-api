@@ -28,16 +28,17 @@ import {
   TooltipTrigger,
   TooltipContent,
 } from '@/components/ui/tooltip'
+import { formatSubscriptionPrice } from '@/extensions/business/subscription-price'
 import { formatDuration, formatResetPeriod } from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatUSDPrice } from '@/lib/currency'
 import { formatNumber, formatQuota, formatTimestamp } from '@/lib/format'
 
 type Props = {
+  epayAvailable?: boolean
   records: UserSubscriptionRecord[]
   plans: PlanRecord[]
   titles: Map<number, string>
@@ -285,7 +286,7 @@ export function Subscriptions(props: Props) {
                 )}
                 <div className='flex flex-wrap items-baseline gap-2'>
                   <span className='text-3xl font-semibold tracking-tight tabular-nums'>
-                    {formatUSDPrice(plan.price_amount)}
+                    {formatSubscriptionPrice(p, !!props.epayAvailable)}
                   </span>
                   <span className='text-muted-foreground text-sm'>
                     / {formatDuration(plan, t)}

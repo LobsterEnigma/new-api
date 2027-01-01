@@ -90,6 +90,38 @@ func callSubscriptionHandler(t *testing.T, handler gin.HandlerFunc, userID int, 
 	return response
 }
 
+func TestSubscriptionEpayPricePlugin(t *testing.T) {
+	db := setupSubscriptionGroupTest(t)
+	plan := model.SubscriptionPlan{Title: "CNY checkout", PriceAmount: 29.9, Currency: "USD", Enabled: true}
+	require.NoError(t, db.Create(&plan).Error)
+	previous := common.OptionMap
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+	for _, enabled := range []bool{true, false} {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = map[string]string{"BusinessPlugins": fmt.Sprintf(`[{"id":"subscription-epay-cny","version":1,"enabled":%t}]`, enabled)}
+		common.OptionMapRWMutex.Unlock()
+		for _, handler := range []gin.HandlerFunc{GetSubscriptionPlans, AdminListSubscriptionPlans} {
+			response := callSubscriptionHandler(t, handler, 1, 0, "")
+			require.Equal(t, true, response["success"])
+			records := response["data"].([]any)
+			require.Len(t, records, 1)
+			record := records[0].(map[string]any)
+			if enabled {
+				assert.Equal(t, "29.90", record["epay_cny"])
+			} else {
+				assert.NotContains(t, record, "epay_cny")
+			}
+			original := record["plan"].(map[string]any)
+			assert.Equal(t, 29.9, original["price_amount"])
+			assert.Equal(t, "USD", original["currency"])
+		}
+	}
+}
+
 func TestAdminSubscriptionPlanGroups(t *testing.T) {
 	db := setupSubscriptionGroupTest(t)
 	save := func(handler gin.HandlerFunc, id int, fields string) map[string]any {

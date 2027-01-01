@@ -99,9 +99,8 @@ export function SubscriptionsMutateDrawer({
   currentRow,
 }: Props) {
   const { t } = useTranslation()
-  const groupsEnabled = activePlugins(
-    useStatus().status?.business_plugins
-  ).includes('subscription-enhancer')
+  const plugins = activePlugins(useStatus().status?.business_plugins)
+  const groupsEnabled = plugins.includes('subscription-enhancer')
   const isEdit = !!currentRow?.plan?.id
   const { triggerRefresh } = useSubscriptions()
   const { meta: currencyMeta } = getCurrencyDisplay()
@@ -346,7 +345,11 @@ export function SubscriptionsMutateDrawer({
                   name='price_amount'
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t('Plan Price')}</FormLabel>
+                      <FormLabel>
+                        {plugins.includes('subscription-epay-cny')
+                          ? t('Epay price (CNY)')
+                          : t('Plan Price')}
+                      </FormLabel>
                       <FormControl>
                         <Input
                           {...field}

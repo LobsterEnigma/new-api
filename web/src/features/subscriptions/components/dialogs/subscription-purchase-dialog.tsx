@@ -27,6 +27,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
+import { formatSubscriptionPrice } from '@/extensions/business/subscription-price'
 import { submitPaymentForm } from '@/features/wallet/lib'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { formatQuota } from '@/lib/format'
@@ -74,8 +75,8 @@ export function SubscriptionPurchaseDialog(props: Props) {
     ? choice
     : (props.epayMethods?.[0]?.type ?? '')
 
-  const plan = props.plan?.plan
-  if (!plan) return null
+  if (!props.plan?.plan) return null
+  const plan = props.plan.plan
 
   const hasStripe = props.enableStripe && !!plan.stripe_price_id
   const hasCreem = props.enableCreem && !!plan.creem_product_id
@@ -85,7 +86,12 @@ export function SubscriptionPurchaseDialog(props: Props) {
     props.enableOnlineTopUp && (props.epayMethods || []).length > 0
   const hasAnyPayment = hasStripe || hasCreem || hasWaffoPancake || hasEpay
   const totalAmount = Number(plan.total_amount || 0)
-  const price = Number(plan.price_amount || 0).toFixed(2)
+  const showEpayCNY = !!(
+    props.plan.epay_cny &&
+    hasEpay &&
+    props.epayMethods?.some((m) => m.type !== 'waffo_pancake')
+  )
+  const price = formatSubscriptionPrice(props.plan, showEpayCNY)
   const quotaPerUnit =
     currency?.quotaPerUnit && currency.quotaPerUnit > 0
       ? currency.quotaPerUnit
@@ -279,8 +285,10 @@ export function SubscriptionPurchaseDialog(props: Props) {
           )}
           <Separator />
           <div className='flex items-center justify-between'>
-            <span className='text-sm font-medium'>{t('Amount Due')}</span>
-            <span className='text-primary text-lg font-bold'>${price}</span>
+            <span className='text-sm font-medium'>
+              {showEpayCNY ? t('Epay price (CNY)') : t('Amount Due')}
+            </span>
+            <span className='text-primary text-lg font-bold'>{price}</span>
           </div>
         </div>
 

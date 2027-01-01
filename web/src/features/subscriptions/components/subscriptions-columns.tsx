@@ -25,6 +25,7 @@ import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
 import { activePlugins } from '@/extensions/business/registry'
+import { formatSubscriptionPrice } from '@/extensions/business/subscription-price'
 import { useStatus } from '@/hooks/use-status'
 import { formatQuota } from '@/lib/format'
 
@@ -74,7 +75,7 @@ export function useSubscriptionsColumns(): ColumnDef<PlanRecord>[] {
         header: t('Price'),
         cell: ({ row }) => (
           <span className='font-semibold text-emerald-600'>
-            ${Number(row.original.plan.price_amount || 0).toFixed(2)}
+            {formatSubscriptionPrice(row.original)}
           </span>
         ),
         size: 100,

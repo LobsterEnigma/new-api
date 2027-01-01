@@ -75,6 +75,7 @@ export function BusinessSettings() {
     'topup-history': t('User top-up records'),
     'quota-expiration': t('Top-up quota expiration'),
     'purchase-gifts': t('Purchase gifts'),
+    'subscription-epay-cny': t('Epay subscription prices in CNY'),
     'profile-ui': t('Profile studio'),
   }
   return (
@@ -199,6 +200,13 @@ export function BusinessSettings() {
               <p className='text-muted-foreground text-sm'>
                 {t(
                   'Rules apply to future wallet top-ups. Disabling the plugin keeps existing expiration dates.'
+                )}
+              </p>
+            )}
+            {id === 'subscription-epay-cny' && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Show the exact Epay amount in yuan. Wallet deductions and other payment methods are unchanged.'
                 )}
               </p>
             )}

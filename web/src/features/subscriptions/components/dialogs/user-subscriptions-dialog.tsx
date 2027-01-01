@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -17,7 +18,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Ban, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -48,9 +49,13 @@ import {
   SheetDescription,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { formatSubscriptionPrice } from '@/extensions/business/subscription-price'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { getServerMessage } from '@/lib/server-error-message'
+import {
+  getServerMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import {
   getAdminPlans,
@@ -61,7 +66,7 @@ import {
   resetUserSubscriptionsByPlan,
 } from '../../api'
 import { formatTimestamp } from '../../lib'
-import type { PlanRecord, UserSubscriptionRecord } from '../../types'
+import type { UserSubscriptionRecord } from '../../types'
 
 interface Props {
   open: boolean
@@ -107,11 +112,33 @@ function SubscriptionStatusBadge(props: {
 
 export function UserSubscriptionsDialog(props: Props) {
   const { t } = useTranslation()
-  const [loading, setLoading] = useState(false)
+  const userId = props.open ? props.user?.id : undefined
+  const {
+    data,
+    isFetching: loading,
+    refetch: loadData,
+  } = useQuery({
+    queryKey: ['admin-user-subscriptions', userId],
+    enabled: !!userId,
+    gcTime: 0,
+    queryFn: async () => {
+      if (!userId) return null
+      const [plans, subs] = await Promise.all([
+        getAdminPlans(),
+        getUserSubscriptions(userId),
+      ])
+      return {
+        plans: requireServerSuccess(plans).data ?? [],
+        subs: requireServerSuccess(subs).data ?? [],
+      }
+    },
+  })
+  const plans = useMemo(() => data?.plans ?? [], [data])
+  const subs = data?.subs ?? []
   const [creating, setCreating] = useState(false)
-  const [plans, setPlans] = useState<PlanRecord[]>([])
-  const [subs, setSubs] = useState<UserSubscriptionRecord[]>([])
-  const [selectedPlanId, setSelectedPlanId] = useState<string>('')
+  const [selection, setSelection] = useState({ userId, planId: '' })
+  if (selection.userId !== userId) setSelection({ userId, planId: '' })
+  const selectedPlanId = selection.userId === userId ? selection.planId : ''
   const [resetting, setResetting] = useState(false)
   const [advanceResetTime, setAdvanceResetTime] = useState(true)
   const [resetAction, setResetAction] = useState<{
@@ -131,38 +158,6 @@ export function UserSubscriptionsDialog(props: Props) {
     return map
   }, [plans])
 
-  const loadData = useCallback(async () => {
-    if (!props.user?.id) return
-    setLoading(true)
-    try {
-      const [plansRes, subsRes] = await Promise.all([
-        getAdminPlans(),
-        getUserSubscriptions(props.user.id),
-      ])
-      if (plansRes.success) {
-        setPlans(plansRes.data || [])
-      } else {
-        handleServerError(plansRes)
-      }
-      if (subsRes.success) {
-        setSubs(subsRes.data || [])
-      } else {
-        handleServerError(subsRes)
-      }
-    } catch (error) {
-      handleServerError(error, t('Loading failed'))
-    } finally {
-      setLoading(false)
-    }
-  }, [props.user?.id, t])
-
-  useEffect(() => {
-    if (props.open && props.user?.id) {
-      setSelectedPlanId('')
-      loadData()
-    }
-  }, [props.open, props.user?.id, loadData])
-
   const handleCreate = async () => {
     if (!props.user?.id || !selectedPlanId) {
       toast.error(t('Please select a subscription plan'))
@@ -175,7 +170,7 @@ export function UserSubscriptionsDialog(props: Props) {
       })
       if (res.success) {
         toast.success(getServerMessage(res.data) || t('Added successfully'))
-        setSelectedPlanId('')
+        setSelection({ userId, planId: '' })
         await loadData()
         props.onSuccess?.()
       } else {
@@ -260,10 +255,12 @@ export function UserSubscriptionsDialog(props: Props) {
               <Combobox
                 options={plans.map((p) => ({
                   value: String(p.plan.id),
-                  label: `${p.plan.title} ($${Number(p.plan.price_amount || 0).toFixed(2)})`,
+                  label: `${p.plan.title} (${formatSubscriptionPrice(p)})`,
                 }))}
                 value={selectedPlanId}
-                onValueChange={(v) => v !== null && setSelectedPlanId(v)}
+                onValueChange={(v) =>
+                  v !== null && setSelection({ userId, planId: v })
+                }
                 className='flex-1'
                 placeholder={t('Select subscription plan')}
               />

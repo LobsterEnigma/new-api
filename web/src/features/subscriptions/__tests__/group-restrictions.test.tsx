@@ -17,13 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SubscriptionPlansCard } from '@/features/wallet/components/subscription-plans-card'
 import { api } from '@/lib/api'
 
+import { UserSubscriptionsDialog } from '../components/dialogs/user-subscriptions-dialog'
 import { SubscriptionsMutateDrawer } from '../components/subscriptions-mutate-drawer'
 import { SubscriptionsProvider } from '../components/subscriptions-provider'
 import type { SubscriptionPlan } from '../types'
@@ -46,15 +47,19 @@ const plan: SubscriptionPlan = {
   purchase_groups: ['default'],
 }
 
+let epayQuote: string | undefined
 let selfSubscriptions: unknown[] = []
 
 beforeEach(() => {
+  epayQuote = undefined
   selfSubscriptions = []
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     const responses: Record<string, unknown> = {
       '/api/status': { business_plugins: ['subscription-enhancer'] },
       '/api/group': ['default', 'vip', 'pro'],
-      '/api/subscription/plans': [{ plan }],
+      '/api/subscription/admin/plans': [{ plan, epay_cny: epayQuote }],
+      '/api/subscription/admin/users/17/subscriptions': [],
+      '/api/subscription/plans': [{ plan, epay_cny: epayQuote }],
       '/api/subscription/self': {
         billing_preference: 'subscription_first',
         subscriptions: selfSubscriptions,
@@ -149,4 +154,65 @@ describe('subscription group restrictions', () => {
     expect(await screen.findByText('Usable Groups: vip')).toBeInTheDocument()
     expect(screen.getByText('Usable Groups: pro')).toBeInTheDocument()
   })
+})
+
+it.each([
+  { enhanced: false, quote: '5.00', online: true, expected: '¥5.00' },
+  { enhanced: true, quote: '5.00', online: true, expected: '¥5.00' },
+  { enhanced: true, quote: undefined, online: true, expected: '$5.00' },
+  { enhanced: false, quote: undefined, online: true, expected: '$5.00' },
+  { enhanced: true, quote: '5.00', online: false, expected: '$5.00' },
+])(
+  'keeps plan and checkout prices consistent for enhanced=$enhanced, quote=$quote, online=$online',
+  async ({ enhanced, quote, online, expected }) => {
+    epayQuote = quote
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SubscriptionPlansCard
+          enhanced={enhanced}
+          topupInfo={{
+            enable_online_topup: online,
+            enable_stripe_topup: false,
+            pay_methods: online ? [{ type: 'alipay', name: 'Alipay' }] : [],
+            min_topup: 1,
+            stripe_min_topup: 1,
+            amount_options: [],
+            discount: {},
+          }}
+        />
+      </QueryClientProvider>
+    )
+    expect(await screen.findByText(expected)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Subscribe Now' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(expected)).toBeVisible()
+    expect(
+      dialog.getByText(online && quote ? 'Epay price (CNY)' : 'Amount Due')
+    ).toBeVisible()
+  }
+)
+
+it('shows the CNY price in the admin picker and clears the choice on close', async () => {
+  epayQuote = '5.00'
+  const client = new QueryClient()
+  const user = userEvent.setup()
+  const view = (open: boolean) => (
+    <QueryClientProvider client={client}>
+      <UserSubscriptionsDialog
+        open={open}
+        onOpenChange={() => {}}
+        user={{ id: 17 }}
+      />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(true))
+  await user.click(await screen.findByRole('combobox'))
+  await user.click(await screen.findByRole('option', { name: 'Pro (¥5.00)' }))
+  expect(screen.getByRole('button', { name: 'Add subscription' })).toBeEnabled()
+  rerender(view(false))
+  rerender(view(true))
+  expect(
+    await screen.findByRole('button', { name: 'Add subscription' })
+  ).toBeDisabled()
 })

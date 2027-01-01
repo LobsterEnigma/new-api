@@ -17,7 +17,17 @@ import (
 // ---- Shared types ----
 
 type SubscriptionPlanDTO struct {
-	Plan model.SubscriptionPlan `json:"plan"`
+	Plan    model.SubscriptionPlan `json:"plan"`
+	EpayCNY string                 `json:"epay_cny,omitempty"`
+}
+
+func subscriptionPlanDTO(plan model.SubscriptionPlan, showEpayCNY bool) SubscriptionPlanDTO {
+	plan.NormalizeDefaults()
+	dto := SubscriptionPlanDTO{Plan: plan}
+	if showEpayCNY && plan.PriceAmount >= 0.01 {
+		dto.EpayCNY = subscriptionEpayAmount(plan.PriceAmount)
+	}
+	return dto
 }
 
 type BillingPreferenceRequest struct {
@@ -50,15 +60,13 @@ func GetSubscriptionPlans(c *gin.Context) {
 			return
 		}
 	}
+	showEpayCNY := businessPluginEnabled(business.SubscriptionEpayCNY)
 	result := make([]SubscriptionPlanDTO, 0, len(plans))
 	for _, p := range plans {
 		if !p.PurchaseGroups.Allows(userGroup) {
 			continue
 		}
-		p.NormalizeDefaults()
-		result = append(result, SubscriptionPlanDTO{
-			Plan: p,
-		})
+		result = append(result, subscriptionPlanDTO(p, showEpayCNY))
 	}
 	common.ApiSuccess(c, result)
 }
@@ -137,12 +145,10 @@ func AdminListSubscriptionPlans(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	showEpayCNY := businessPluginEnabled(business.SubscriptionEpayCNY)
 	result := make([]SubscriptionPlanDTO, 0, len(plans))
 	for _, p := range plans {
-		p.NormalizeDefaults()
-		result = append(result, SubscriptionPlanDTO{
-			Plan: p,
-		})
+		result = append(result, subscriptionPlanDTO(p, showEpayCNY))
 	}
 	common.ApiSuccess(c, result)
 }

@@ -51,6 +51,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { formatSubscriptionPrice } from '@/extensions/business/subscription-price'
 import { Subscriptions } from '@/extensions/wallet/Subscriptions'
 import {
   getPublicPlans,
@@ -63,7 +64,6 @@ import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
-import { formatUSDPrice } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -396,6 +396,8 @@ export function SubscriptionPlansCard({
           )}
     </p>
   )
+  const epayAvailable =
+    enableOnlineTopUp && epayMethods.some((m) => m.type !== 'waffo_pancake')
   const buy = (p: PlanRecord) => {
     setSelectedPlan(p)
     setPurchaseOpen(true)
@@ -433,6 +435,7 @@ export function SubscriptionPlansCard({
     return (
       <>
         <Subscriptions
+          epayAvailable={epayAvailable}
           records={allSubscriptions}
           plans={plans}
           counts={planPurchaseCountMap}
@@ -667,7 +670,7 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = formatUSDPrice(plan.price_amount)
+              const price = formatSubscriptionPrice(p, epayAvailable)
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0

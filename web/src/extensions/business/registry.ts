@@ -26,6 +26,7 @@ const regularPluginIds = [
   'quota-expiration',
   'purchase-gifts',
   'profile-ui',
+  'subscription-epay-cny',
 ] as const
 export const pluginIds = [...regularPluginIds, 'maintenance-mode'] as const
 
