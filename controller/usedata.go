@@ -127,7 +127,11 @@ func GetUserFlowQuotaDates(c *gin.Context) {
 
 func GetYearReview(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
-	if !businessPluginEnabled(business.YearReview) {
+	common.OptionMapRWMutex.RLock()
+	registry, _ := business.Parse(common.OptionMap[business.OptionKey])
+	_, visible := business.ReviewWindow(common.OptionMap, common.GetTimestamp())
+	common.OptionMapRWMutex.RUnlock()
+	if !visible || !registry.Enabled(business.YearReview) {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Plugin is disabled"))
 		return
 	}

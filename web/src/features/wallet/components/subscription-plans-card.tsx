@@ -148,7 +148,15 @@ export function SubscriptionPlansCard({
     try {
       const res = requireServerSuccess(await getPublicPlans())
       if (res.success) {
-        const refreshed = res.data || []
+        const received = Date.now()
+        const refreshed = (res.data || []).map((p) =>
+          p.sale && p.server_time
+            ? {
+                ...p,
+                saleDeadlineMs: received + (p.sale.ends - p.server_time) * 1000,
+              }
+            : p
+        )
         setPlans(refreshed)
         setSelectedPlan((previous) => {
           if (!previous) return null
@@ -167,6 +175,7 @@ export function SubscriptionPlansCard({
     } catch (error) {
       handleServerError(error)
       setPlans([])
+      setSelectedPlan(null)
     }
   }, [])
 
@@ -177,7 +186,14 @@ export function SubscriptionPlansCard({
     )
     if (!Number.isFinite(delay)) return
     const timer = setTimeout(() => void fetchPlans(), delay)
-    return () => clearTimeout(timer)
+    const resume = () => {
+      if (!document.hidden) void fetchPlans()
+    }
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', resume)
+    }
   }, [plans, fetchPlans])
 
   const fetchSelfSubscription = useCallback(async () => {

@@ -17,9 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, ArrowRight, RotateCcw, Sparkles } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Music2,
+  Pause,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -58,11 +65,92 @@ type Review = {
   favorites: { name: string; requests: number; tokens: number }[]
 }
 
+function ReviewSoundtrack() {
+  const audio = useRef<HTMLAudioElement>(null)
+  const [playing, setPlaying] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const { t } = useTranslation()
+  useEffect(() => {
+    const player = audio.current
+    if (!player) return
+    player.volume = 0.4
+    // A browser may require a second gesture after the report request.
+    void player.play().catch(() => {})
+    return () => {
+      player.pause()
+    }
+  }, [])
+  const label = playing ? t('Pause music') : t('Play music')
+  return (
+    <div className='absolute top-2 left-2 z-10'>
+      <audio
+        ref={audio}
+        src='/year-review-dawn.mp3'
+        loop
+        onPlaying={() => {
+          setPlaying(true)
+          setFailed(false)
+        }}
+        onPause={() => setPlaying(false)}
+        onError={() => setFailed(true)}
+      />
+      <Button
+        size='icon-sm'
+        variant='ghost'
+        aria-label={label}
+        title={`${label} · Where the Year Meets Dawn`}
+        className='rounded-full border border-white/25 bg-white/10 text-[#ffe4be] hover:bg-white/20 hover:text-white'
+        onClick={() => {
+          const player = audio.current
+          if (!player) return
+          if (!player.paused) {
+            player.pause()
+            return
+          }
+          void player.play().catch(() => setFailed(true))
+        }}
+      >
+        {playing ? <Pause /> : <Music2 />}
+      </Button>
+      {failed && (
+        <span
+          role='status'
+          className='ml-2 rounded bg-slate-950 px-2 py-1 text-xs'
+        >
+          {t('Audio playback failed')}
+        </span>
+      )}
+    </div>
+  )
+}
+
 export function YearReview({ compact = false }: { compact?: boolean }) {
   const { status } = useStatus()
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  if (!activePlugins(status?.business_plugins).includes('year-review')) {
+  const stop = Number(status?.year_review_stop ?? 0) * 1000
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!stop || now >= stop) return
+    const check = () => {
+      const current = Date.now()
+      setNow(current)
+      if (current >= stop) setOpen(false)
+    }
+    const timer = window.setTimeout(
+      check,
+      Math.min(2147483647, Math.max(0, stop - Date.now()))
+    )
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [stop, now])
+  if (
+    (stop > 0 && now >= stop) ||
+    !activePlugins(status?.business_plugins).includes('year-review')
+  ) {
     return null
   }
   return (
@@ -282,6 +370,7 @@ function Story({ report: r }: { report: Review }) {
       setApi={setSlider}
       opts={{ duration: reduced ? 0 : 26 }}
     >
+      <ReviewSoundtrack />
       <img
         src={night}
         alt=''

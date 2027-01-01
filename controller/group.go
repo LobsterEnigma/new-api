@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/levels"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -32,11 +33,19 @@ func GetUserGroups(c *gin.Context) {
 		userGroup, _ = model.GetUserGroup(userId, false)
 	}
 	userUsableGroups := service.GetUserUsableGroups(userGroup)
+	membership, err := levels.ForUser(c.GetInt("id"))
+	if err != nil {
+		common.ApiErrorT(c, "User level unavailable")
+		return
+	}
+	if membership != nil {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	now := common.GetTimestamp()
 	for groupName := range ratio_setting.GetGroupRatioCopy() {
 		// UserUsableGroups contains the groups that the user can use
 		if desc, ok := userUsableGroups[groupName]; ok {
-			ratio, _, offer := ratio_setting.QuoteGroupRatio(userGroup, groupName, now)
+			ratio, _, offer := membership.Quote(userGroup, groupName, now)
 			usableGroups[groupName] = map[string]any{"ratio": ratio, "desc": desc}
 			if offer != nil {
 				usableGroups[groupName]["sale"] = offer

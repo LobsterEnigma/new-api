@@ -145,9 +145,16 @@ func TestYearReviewSelfOnly(t *testing.T) {
 	common.OptionMap = map[string]string{}
 	common.OptionMapRWMutex.Unlock()
 	t.Cleanup(func() { common.OptionMapRWMutex.Lock(); common.OptionMap = before; common.OptionMapRWMutex.Unlock() })
-	for _, enabled := range []bool{false, true} {
-		if enabled {
+	for _, tc := range []struct {
+		enabled bool
+		stop    string
+		visible bool
+	}{
+		{false, "", false}, {true, "2026-01-01", false}, {true, "", true}, {true, "9999-01-01", true},
+	} {
+		if tc.enabled {
 			common.OptionMapRWMutex.Lock()
+			common.OptionMap["YearReviewStopDate"] = tc.stop
 			common.OptionMap["BusinessPlugins"] = `[{"id":"year-review","version":1,"enabled":true}]`
 			common.OptionMapRWMutex.Unlock()
 		}
@@ -156,7 +163,22 @@ func TestYearReviewSelfOnly(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodGet, "/api/data/self/year-review?user_id=2", nil)
 		c.Set("id", 1)
 		GetYearReview(c)
-		if !enabled {
+		status := httptest.NewRecorder()
+		public, _ := gin.CreateTestContext(status)
+		public.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		GetStatus(public)
+		var payload struct {
+			Data struct {
+				Plugins []string `json:"business_plugins"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(status.Body.Bytes(), &payload))
+		if tc.visible {
+			require.Contains(t, payload.Data.Plugins, "year-review")
+		} else {
+			require.NotContains(t, payload.Data.Plugins, "year-review")
+		}
+		if !tc.visible {
 			require.Equal(t, http.StatusNotFound, w.Code)
 			continue
 		}

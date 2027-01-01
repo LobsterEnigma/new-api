@@ -57,3 +57,20 @@ func TestCurrentMaintenanceReadsLiveOption(t *testing.T) {
 
 	require.Equal(t, MaintenancePolicy{Enabled: true, AllowModelCalls: true}, CurrentMaintenance())
 }
+
+func TestReviewWindow(t *testing.T) {
+	const cutoff int64 = 1801411200 // 2027-02-01 00:00 UTC+8
+	for _, tc := range []struct {
+		options map[string]string
+		at      int64
+		visible bool
+	}{
+		{nil, cutoff - 1, true}, {nil, cutoff, false}, {map[string]string{ReviewStopOption: "2027-02-02"}, cutoff, true},
+		{map[string]string{ReviewStopOption: ""}, cutoff, true}, {map[string]string{ReviewStopOption: "2027-02-30"}, cutoff, false},
+	} {
+		_, visible := ReviewWindow(tc.options, tc.at)
+		require.Equal(t, tc.visible, visible)
+	}
+	_, err := ReviewStopDate("2027-02-30")
+	require.Error(t, err)
+}

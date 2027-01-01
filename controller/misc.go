@@ -135,6 +135,13 @@ func GetStatus(c *gin.Context) {
 	enabled := make([]string, 0, len(plugins))
 	for _, p := range plugins {
 		if p.Enabled {
+			if p.ID == business.YearReview {
+				stop, visible := business.ReviewWindow(common.OptionMap, common.GetTimestamp())
+				if !visible {
+					continue
+				}
+				data["year_review_stop"] = stop
+			}
 			enabled = append(enabled, p.ID)
 		}
 	}

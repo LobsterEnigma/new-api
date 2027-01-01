@@ -39,6 +39,60 @@ import {
 } from './registry'
 import { SaleSettings } from './SaleSettings'
 
+function ReviewSchedule({
+  saved,
+  disabled,
+  save,
+}: {
+  saved: string
+  disabled: boolean
+  save: (date: string) => void
+}) {
+  const { t } = useTranslation()
+  const [date, setDate] = useState(saved)
+  return (
+    <form
+      className='space-y-2'
+      onSubmit={(e) => {
+        e.preventDefault()
+        save(date)
+      }}
+    >
+      <label className='block text-sm' htmlFor='year-review-stop'>
+        {t('Stop showing on')}
+      </label>
+      <div className='flex flex-wrap gap-2'>
+        <Input
+          type='date'
+          id='year-review-stop'
+          className='w-44'
+          min='2026-01-01'
+          max='9999-12-31'
+          value={date}
+          disabled={disabled}
+          onChange={(e) => setDate(e.target.value)}
+        />
+        <Button
+          type='button'
+          variant='outline'
+          disabled={!date || disabled}
+          onClick={() => setDate('')}
+        >
+          {t('No end date')}
+        </Button>
+        <Button type='submit' disabled={saved === date || disabled}>
+          {t('Save changes')}
+        </Button>
+      </div>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Hidden from midnight UTC+8 on this date. Leave blank to keep showing.'
+        )}
+      </p>
+    </form>
+  )
+}
+
 export function BusinessSettings() {
   const { t } = useTranslation()
   const options = useSystemOptions()
@@ -54,6 +108,9 @@ export function BusinessSettings() {
   if (options.isError || !items) {
     return <ErrorState onRetry={() => void options.refetch()} />
   }
+  const stop =
+    options.data?.data.find((item) => item.key === 'YearReviewStopDate')
+      ?.value ?? '2027-02-01'
   const busy = reading || update.isPending || options.isFetching
   const save = (next: Registry) => {
     setInvalid(false)
@@ -82,6 +139,8 @@ export function BusinessSettings() {
     'reading-overview': t('Overview · Daily reading'),
     'year-review': t('Year in review'),
     'profile-ui': t('Profile studio'),
+    'usage-ui': t('Usage logs studio'),
+    'api-keys-ui': t('API keys studio'),
   }
   return (
     <div className='bg-card mx-auto max-w-2xl divide-y rounded-2xl border px-5 sm:px-7'>
@@ -216,6 +275,25 @@ export function BusinessSettings() {
                   disabled={busy}
                 />
               )}
+            {id === 'year-review' && plugin && (
+              <ReviewSchedule
+                key={stop}
+                saved={stop}
+                disabled={busy}
+                save={(value) =>
+                  update.mutate(
+                    { key: 'YearReviewStopDate', value },
+                    {
+                      onSuccess: () => {
+                        void client.invalidateQueries({
+                          queryKey: STATUS_QUERY_KEY,
+                        })
+                      },
+                    }
+                  )
+                }
+              />
+            )}
             {id === 'subscription-epay-cny' && (
               <p className='text-muted-foreground text-sm'>
                 {t(

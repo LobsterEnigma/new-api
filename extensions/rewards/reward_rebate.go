@@ -199,3 +199,10 @@ func SettleDueRewards() error {
 	}
 	return errors.Join(failed...)
 }
+
+// LevelSpendQuota uses the same settled task and net refund rules as rebates.
+func LevelSpendQuota(userID int, start, end int64) (int, error) {
+	window := RewardCampaign{StartAt: start, EndAt: end}
+	totals, _, err := window.spendWithPending(model.DB, []int{userID})
+	return totals[userID], err
+}

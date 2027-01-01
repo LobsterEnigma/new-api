@@ -11,9 +11,12 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/business"
+	"github.com/QuantumNous/new-api/extensions/levels"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	kittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -437,4 +440,105 @@ func TestSubscriptionSaleEpay(t *testing.T) {
 	require.NoError(t, db.Find(&orders).Error)
 	require.Len(t, orders, 1)
 	assert.Equal(t, 4.5, orders[0].Money)
+}
+
+func TestUserLevelPricing(t *testing.T) {
+	db := setupTaskBillingDatabase(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.TopUp{})) })
+	groups, special, unit := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString(), common.QuotaPerUnit
+	previous := common.OptionMap
+	common.QuotaPerUnit = 1000
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previous
+		common.OptionMapRWMutex.Unlock()
+		common.QuotaPerUnit = unit
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(groups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(special))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"X":0.65,"Y":1,"Z":2}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip":{"X":0.3}}`))
+	now := common.GetTimestamp()
+	const day = 86400
+	require.NoError(t, db.Create(&[]model.TopUp{
+		{UserId: 1, TradeNo: "credit", Status: common.TopUpStatusSuccess, CreditQuota: common.GetPointer(10000), Amount: 99, Money: 198, CompleteTime: now - 2*day},
+		{UserId: 1, TradeNo: "legacy", Status: common.TopUpStatusSuccess, Amount: 2, CompleteTime: now},
+		{UserId: 1, TradeNo: "subscription", Status: common.TopUpStatusSuccess, Money: 100, CompleteTime: now},
+		{UserId: 1, TradeNo: "expired", Status: common.TopUpStatusSuccess, Amount: 200, CompleteTime: now - 35*day},
+		{UserId: 1, TradeNo: "pending", Status: common.TopUpStatusPending, Amount: 300, CompleteTime: now},
+		{UserId: 2, TradeNo: "other", Status: common.TopUpStatusSuccess, Amount: 100, CompleteTime: now},
+	}).Error)
+	// Use a separate log connection, as supported by production.
+	logDB, _ := openTaskDialectDatabase(t, &model.Log{})
+	model.LOG_DB = logDB
+	require.NoError(t, logDB.Create(&[]model.Log{
+		{UserId: 1, Type: model.LogTypeConsume, CreatedAt: now, Quota: 7500},
+		{UserId: 1, Type: model.LogTypeRefund, CreatedAt: now, Quota: 500},
+		{UserId: 1, Type: model.LogTypeConsume, CreatedAt: now - 8*day, Quota: 99000},
+		{UserId: 1, Type: model.LogTypeConsume, CreatedAt: now, Quota: 9000, Other: `{"is_task":true}`},
+		{UserId: 3, Type: model.LogTypeConsume, CreatedAt: now, Quota: 8000},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Task{
+		{UserId: 1, TaskID: "done", Status: model.TaskStatusSuccess, Quota: 1000, FinishTime: now},
+		{UserId: 1, TaskID: "pending", Status: model.TaskStatusSuccess, Quota: 50000, FinishTime: now, BillingPending: true},
+	}).Error)
+	const raw = `{"enabled":true,"recharge_days":30,"spend_days":7,"levels":[{"name":"Silver","recharge":5,"spend":5,"either":true,"discount":3,"groups":{"Z":0}},{"name":"Gold","recharge":12,"spend":8,"discount":5,"groups":{"X":10,"Z":0}}]}`
+	for _, bad := range []string{strings.Replace(raw, "Gold", "Silver", 1), strings.Replace(raw, ":10", ":100", 1), strings.Replace(raw, ":30", ":-1", 1), strings.Replace(raw, ":10", ":2", 1)} {
+		_, err := business.ParseLevelPolicy(bad)
+		require.Error(t, err)
+	}
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = map[string]string{business.LevelOption: raw, business.OptionKey: `[{"id":"group-sale","version":1,"enabled":true}]`, business.GroupOffers: fmt.Sprintf(`{"X":{"starts":1,"ends":%d,"price":0.45}}`, now+600)}
+	common.OptionMapRWMutex.Unlock()
+	p, err := levels.ForUser(1)
+	require.NoError(t, err)
+	require.NotNil(t, p)
+	assert.Equal(t, 12.0, p.Recharge)
+	assert.Equal(t, 8.0, p.Spend)
+	assert.Equal(t, 2, p.Rank)
+	assert.Equal(t, 5.0, p.Discount("Y"))
+	assert.Zero(t, p.Discount("Z"))
+	for _, id := range []int{2, 3} {
+		other, err := levels.ForUser(id)
+		require.NoError(t, err)
+		assert.Equal(t, 1, other.Rank)
+	}
+	ratio, _, offer := p.Quote("default", "X", now)
+	require.NotNil(t, offer)
+	assert.Equal(t, 0.405, ratio)
+	assert.Equal(t, 0.585, offer.Regular)
+	assert.Equal(t, 0.405, offer.Price)
+	ratio, _, _ = p.Quote("vip", "X", now)
+	assert.Equal(t, 0.27, ratio)
+	ratio, _, _ = p.Quote("default", "X", now+600)
+	assert.Equal(t, 0.585, ratio)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Set("auto_group", "X")
+	info := &relaycommon.RelayInfo{UserId: 1, UserGroup: "default", UsingGroup: "auto"}
+	quote, err := helper.HandleGroupRatio(ctx, info)
+	require.NoError(t, err)
+	assert.Equal(t, 0.405, quote.GroupRatio)
+	prices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices)) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"level-test":1}`))
+	info.OriginModelName = "level-test"
+	price, err := helper.ModelPriceHelperPerCall(ctx, info)
+	require.NoError(t, err)
+	assert.Equal(t, 405, price.Quota)
+	assert.Equal(t, map[string]float64{"X": 10}, p.View(map[string]string{"X": "public"})["discounts"])
+	assert.True(t, quote.Promotion)
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap[business.LevelOption] = strings.Replace(raw, ":30", ":1", 1)
+	common.OptionMapRWMutex.Unlock()
+	p, err = levels.ForUser(1)
+	require.NoError(t, err)
+	assert.Equal(t, 1, p.Rank)
+	assert.Equal(t, 2.0, p.Recharge)
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap[business.LevelOption] = strings.Replace(raw, "true", "false", 1)
+	common.OptionMapRWMutex.Unlock()
+	quote, err = helper.HandleGroupRatio(ctx, info)
+	require.NoError(t, err)
+	assert.Equal(t, 0.45, quote.GroupRatio)
 }

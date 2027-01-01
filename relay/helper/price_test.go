@@ -830,13 +830,16 @@ func TestLimitedGroupRate(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Set("auto_group", "X")
 	info := &relaycommon.RelayInfo{UserGroup: "default", UsingGroup: "auto"}
-	quote := HandleGroupRatio(ctx, info)
+	quote, err := HandleGroupRatio(ctx, info)
+	require.NoError(t, err)
 	assert.Equal(t, 0.45, quote.GroupRatio)
 	assert.True(t, quote.Promotion)
 	assert.Equal(t, 0.65, ratio_setting.GetGroupRatioCopy()["X"])
 	assert.Equal(t, 1.0, service.GetUserGroupRatio("default", "Y"))
 	info.UserGroup = "vip"
-	assert.Equal(t, 0.3, HandleGroupRatio(ctx, info).GroupRatio)
+	quote, err = HandleGroupRatio(ctx, info)
+	require.NoError(t, err)
+	assert.Equal(t, 0.3, quote.GroupRatio)
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap["BusinessPlugins"] = "[]"
 	common.OptionMapRWMutex.Unlock()

@@ -16,16 +16,72 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Timer } from 'lucide-react'
+import { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupMultiplierBadge } from '@/components/group-badge'
 import { Badge } from '@/components/ui/badge'
 import type { PlanRecord } from '@/features/subscriptions/types'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDPrice } from '@/lib/currency'
 import { formatTimestamp } from '@/lib/format'
 
 import { activeSale, type GroupSale } from './sales'
 import { formatSubscriptionPrice } from './subscription-price'
+
+// The wallet and any later-opened dialog must share the same absolute
+// deadline. A decrementing resend timer would drift when the tab sleeps.
+function OfferTimer({ deadline }: { deadline: number }) {
+  const { t, i18n } = useTranslation()
+  const dayFormat = useMemo(
+    () =>
+      new Intl.NumberFormat(toIntlLocale(i18n.language), {
+        style: 'unit',
+        unit: 'day',
+        unitDisplay: 'long',
+      }),
+    [i18n.language]
+  )
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const update = () => setNow(Date.now())
+    const id = window.setInterval(update, 1000)
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', update)
+    }
+  }, [])
+  const left = Math.max(0, Math.ceil((deadline - now) / 1000))
+  const days = Math.floor(left / 86400)
+  const clock = [
+    Math.floor(left / 3600) % 24,
+    Math.floor(left / 60) % 60,
+    left % 60,
+  ]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':')
+  return (
+    <span
+      role='timer'
+      className='inline-flex w-fit flex-wrap items-center gap-1.5 rounded-lg bg-rose-500/10 px-2 py-1 text-xs font-medium tracking-normal text-rose-700 dark:text-rose-300'
+    >
+      <Timer className='size-3.5' aria-hidden />
+      {left === 0 ? (
+        t('Expired')
+      ) : (
+        <>
+          {t('Offer ends in')}
+          <strong className='font-mono text-sm tabular-nums'>
+            {days > 0 && `${dayFormat.format(days)} `}
+            {clock}
+          </strong>
+        </>
+      )}
+    </span>
+  )
+}
 
 export function SalePrice(props: {
   record: PlanRecord
@@ -48,6 +104,12 @@ export function SalePrice(props: {
           {original}
         </del>
       </span>
+      {props.record.saleDeadlineMs && (
+        <OfferTimer
+          key={props.record.saleDeadlineMs}
+          deadline={props.record.saleDeadlineMs}
+        />
+      )}
       <span className='flex flex-wrap items-center gap-1.5 text-xs font-medium tracking-normal'>
         <Badge className='bg-rose-500/10 text-rose-700 dark:text-rose-300'>
           {t('Limited offer')}

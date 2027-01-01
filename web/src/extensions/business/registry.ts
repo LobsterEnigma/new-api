@@ -31,14 +31,14 @@ const regularPluginIds = [
   'group-sale',
   'year-review',
   'reading-overview',
+  'usage-ui',
+  'api-keys-ui',
 ] as const
 export const pluginIds = [...regularPluginIds, 'maintenance-mode'] as const
 
 // Keep reading saved manifests from older releases after retiring these UI plugins.
 const storedRegularPluginIds = [
   ...regularPluginIds,
-  'usage-ui',
-  'api-keys-ui',
   'marketplace-ui',
   'overview-ui',
 ] as const

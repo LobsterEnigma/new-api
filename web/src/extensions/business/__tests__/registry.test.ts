@@ -8,13 +8,8 @@ import {
 } from '../registry'
 
 describe('business plugin registry', () => {
-  it('reads legacy UI entries without activating or offering them for installation', () => {
-    const retiredIds = [
-      'usage-ui',
-      'api-keys-ui',
-      'marketplace-ui',
-      'overview-ui',
-    ]
+  it('keeps only retired marketplace entries inactive', () => {
+    const retiredIds = ['marketplace-ui', 'overview-ui']
     const legacy = retiredIds.map((id) => ({ id, version: 1, enabled: true }))
     const maintenance = { id: 'maintenance-mode', version: 1, enabled: true }
 
@@ -53,11 +48,19 @@ describe('business plugin registry', () => {
     ])
   })
 
-  it('activates the profile redesign only when its installed plugin is enabled', () => {
+  it('activates visual plugins only when they are enabled', () => {
     expect(activePlugins([])).toEqual([])
     expect(activePlugins(['profile-ui'])).toEqual(['profile-ui'])
     expect(importManifest('{"id":"profile-ui","version":1}')).toEqual({
       id: 'profile-ui',
+      version: 1,
+    })
+    expect(activePlugins(['usage-ui', 'api-keys-ui'])).toEqual([
+      'usage-ui',
+      'api-keys-ui',
+    ])
+    expect(importManifest('{"id":"usage-ui","version":1}')).toEqual({
+      id: 'usage-ui',
       version: 1,
     })
   })

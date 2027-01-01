@@ -4,11 +4,37 @@ package business
 
 import (
 	"slices"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 )
 
 const YearReview = "year-review"
+const ReviewStopOption = "YearReviewStopDate"
+const DefaultReviewStop = "2027-02-01"
+
+// A blank setting explicitly keeps the review available without a deadline.
+func ReviewStopDate(raw string) (int64, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	date, err := time.ParseInLocation(time.DateOnly, raw, time.FixedZone("UTC+8", 8*3600))
+	if err != nil || date.Year() < 2026 {
+		return 0, common.NewMessage("Invalid parameters")
+	}
+	return date.Unix(), nil
+}
+
+// Call with the options read lock held, alongside the registry snapshot.
+func ReviewWindow(options map[string]string, now int64) (int64, bool) {
+	raw, ok := options[ReviewStopOption]
+	if !ok {
+		raw = DefaultReviewStop
+	}
+	stop, err := ReviewStopDate(raw)
+	return stop, err == nil && (stop == 0 || now < stop)
+}
+
 const OptionKey = "BusinessPlugins"
 const Subscription = "subscription-enhancer"
 const Maintenance = "maintenance-mode"

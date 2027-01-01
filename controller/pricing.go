@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/extensions/levels"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/service"
@@ -88,13 +89,21 @@ func GetPricing(c *gin.Context) {
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	offers := map[string]*ratio_setting.GroupOffer{}
+	membership, err := levels.ForUser(c.GetInt("id"))
+	if err != nil {
+		common.ApiErrorT(c, "User level unavailable")
+		return
+	}
+	if membership != nil {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	now := common.GetTimestamp()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {
 			delete(groupRatio, group)
 			continue
 		}
-		ratio, _, offer := ratio_setting.QuoteGroupRatio(userGroup, group, now)
+		ratio, _, offer := membership.Quote(userGroup, group, now)
 		groupRatio[group] = ratio
 		if offer != nil {
 			offers[group] = offer

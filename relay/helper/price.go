@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/extensions/levels"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -33,7 +34,7 @@ func modelPriceNotConfiguredError(c *gin.Context, modelName string, userId int) 
 }
 
 // HandleGroupRatio checks for "auto_group" in the context and updates the group ratio and relayInfo.UsingGroup if present
-func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hosttypes.GroupRatioInfo {
+func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) (hosttypes.GroupRatioInfo, error) {
 	groupRatioInfo := hosttypes.GroupRatioInfo{
 		GroupRatio:        1.0, // default ratio
 		GroupSpecialRatio: -1,
@@ -46,14 +47,18 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
 
-	ratio, special, offer := ratio_setting.QuoteGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup, common.GetTimestamp())
-	groupRatioInfo.Promotion = offer != nil && offer.Active(offer.ServerTime)
+	membership, err := levels.ForUser(relayInfo.UserId)
+	if err != nil {
+		return groupRatioInfo, err
+	}
+	ratio, special, offer := membership.Quote(relayInfo.UserGroup, relayInfo.UsingGroup, common.GetTimestamp())
+	groupRatioInfo.Promotion = membership != nil || (offer != nil && offer.Active(offer.ServerTime))
 	groupRatioInfo.GroupRatio = ratio
 	if special {
 		groupRatioInfo.GroupSpecialRatio = ratio
 		groupRatioInfo.HasSpecialRatio = true
 	}
-	return groupRatioInfo
+	return groupRatioInfo, nil
 }
 
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
@@ -65,7 +70,10 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	billingModelName := info.GetBillingModelName()
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
 
-	groupRatioInfo := HandleGroupRatio(c, info)
+	groupRatioInfo, levelErr := HandleGroupRatio(c, info)
+	if levelErr != nil {
+		return hosttypes.PriceData{}, levelErr
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
@@ -205,7 +213,10 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
-	groupRatioInfo := HandleGroupRatio(c, info)
+	groupRatioInfo, levelErr := HandleGroupRatio(c, info)
+	if levelErr != nil {
+		return hosttypes.PriceData{}, levelErr
+	}
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
 	usePrice := success

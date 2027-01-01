@@ -209,3 +209,50 @@ it('only queries recharge orders on demand for administrators while the plugin i
     client.clear()
   }
 })
+
+it('lets administrators change and clear the annual review stop date', async () => {
+  const client = new QueryClient()
+  let date = '2027-02-01'
+  vi.spyOn(api, 'get').mockImplementation(async () => ({
+    data: {
+      success: true,
+      data: [
+        {
+          key: 'BusinessPlugins',
+          value: '[{"id":"year-review","enabled":true,"version":1}]',
+        },
+        { key: 'YearReviewStopDate', value: date },
+      ],
+    },
+  }))
+  const put = vi.spyOn(api, 'put').mockImplementation(async (_, body) => {
+    date = (body as { value: string }).value
+    return { data: { success: true } }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <BusinessSettings />
+    </QueryClientProvider>
+  )
+  const field = await screen.findByLabelText('Stop showing on')
+  expect(field).toHaveValue('2027-02-01')
+  fireEvent.change(field, { target: { value: '2027-03-08' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'YearReviewStopDate',
+      value: '2027-03-08',
+    })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'No end date' })).toBeEnabled()
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'No end date' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'YearReviewStopDate',
+      value: '',
+    })
+  )
+})

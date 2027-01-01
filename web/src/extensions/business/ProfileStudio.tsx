@@ -24,6 +24,7 @@ import { Main } from '@/components/layout'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { YearReview } from '@/extensions/business/YearReview'
+import { LevelCard } from '@/extensions/levels/LevelCard'
 import { CheckinCalendarCard } from '@/features/profile/components/checkin-calendar-card'
 import { LanguagePreferencesCard } from '@/features/profile/components/language-preferences-card'
 import { SidebarModulesCard } from '@/features/profile/components/sidebar-modules-card'
@@ -52,6 +53,7 @@ export function ProfileStudio() {
       <div className='min-h-0 flex-1 overflow-auto px-4 py-7 sm:px-8 sm:py-10 lg:px-12'>
         <div className='mx-auto w-full max-w-[68rem]'>
           <YearReview />
+          <LevelCard membership={profile?.membership} />
           <header className='mb-6 sm:mb-9'>
             <h1 className='text-3xl font-semibold tracking-[-0.045em] sm:text-5xl'>
               {t('Personal profile')}

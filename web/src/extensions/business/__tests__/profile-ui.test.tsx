@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -24,6 +25,9 @@ import { Profile } from '@/features/profile'
 import { useProfile } from '@/features/profile/hooks'
 import type { UserProfile } from '@/features/profile/types'
 import { useStatus } from '@/hooks/use-status'
+import { api } from '@/lib/api'
+
+import { YearReview } from '../YearReview'
 
 vi.mock('@tanstack/react-router', () => ({
   Link: () => <a href='/wallet'>Wallet</a>,
@@ -198,4 +202,65 @@ describe('switchable profile screen', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Standard profile settings')).toBeInTheDocument()
   })
+})
+
+it('stops the soundtrack and hides the open review at the cutoff', async () => {
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe = vi.fn()
+      unobserve = vi.fn()
+      disconnect = vi.fn()
+    }
+  )
+  const cutoff = Math.floor(Date.now() / 1000) + 3600
+  vi.mocked(useStatus).mockReturnValue({
+    status: { business_plugins: ['year-review'], year_review_stop: cutoff },
+    loading: false,
+    error: null,
+  } as ReturnType<typeof useStatus>)
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        year: 2026,
+        requests: 1,
+        tokens: 100,
+        active_days: 1,
+        model_count: 1,
+        streak: 1,
+        favorites: [],
+        monthly: [100],
+      },
+    },
+  })
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  const pause = vi
+    .spyOn(HTMLMediaElement.prototype, 'pause')
+    .mockImplementation(() => {})
+  const client = new QueryClient()
+  render(
+    <QueryClientProvider client={client}>
+      <YearReview />
+    </QueryClientProvider>
+  )
+  expect(play).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: /Year in review/ }))
+  await screen.findByText('Total tokens')
+  expect(play).toHaveBeenCalled()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(cutoff * 1000)
+  try {
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Year in review/ })).toBeNull()
+    expect(pause).toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+    clock.mockRestore()
+    pause.mockRestore()
+    play.mockRestore()
+    client.clear()
+  }
 })

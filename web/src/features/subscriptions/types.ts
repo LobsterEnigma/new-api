@@ -56,6 +56,7 @@ export interface PlanRecord {
   epay_cny?: string
   sale?: Sale
   server_time?: number
+  saleDeadlineMs?: number
   plan: SubscriptionPlan
 }
 

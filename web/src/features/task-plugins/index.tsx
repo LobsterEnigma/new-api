@@ -35,6 +35,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BusinessSettings } from '@/extensions/business/BusinessSettings'
+import { LevelSettings } from '@/extensions/levels/LevelSettings'
 import { WalletSettings } from '@/extensions/wallet/WalletSettings'
 import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -102,7 +103,7 @@ export function TaskPlugins() {
           />
           <div
             className={
-              tab === 'wallet' || tab === 'business'
+              tab === 'wallet' || tab === 'business' || tab === 'levels'
                 ? 'hidden'
                 : 'flex items-center gap-2'
             }
@@ -180,6 +181,7 @@ export function TaskPlugins() {
                   {t('Business plugins')}
                 </TabsTrigger>
                 <TabsTrigger value='wallet'>{t('Wallet')}</TabsTrigger>
+                <TabsTrigger value='levels'>{t('User levels')}</TabsTrigger>
               </TabsList>
             </div>
             <TabsContent
@@ -204,6 +206,12 @@ export function TaskPlugins() {
               className='min-h-0 flex-1 overflow-y-auto'
             >
               <WalletSettings />
+            </TabsContent>
+            <TabsContent
+              value='levels'
+              className='min-h-0 flex-1 overflow-y-auto'
+            >
+              <LevelSettings />
             </TabsContent>
           </Tabs>
         </SectionPageLayout.Content>

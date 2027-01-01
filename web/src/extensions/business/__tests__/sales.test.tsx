@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within, waitFor } from '@testing-library/react'
+import { act, render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
@@ -26,7 +26,7 @@ import { SubscriptionPlansCard } from '@/features/wallet/components/subscription
 import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 
-import { GroupSaleBanner } from '../SalePrice'
+import { GroupSaleBanner, SalePrice } from '../SalePrice'
 import { GroupSalesContext } from '../sales'
 import { SaleSettings } from '../SaleSettings'
 
@@ -79,7 +79,7 @@ it.each([false, true])(
         duration_value: 30,
       },
       epay_cny: '10.00',
-      sale: { price: 4.5, starts: sale.starts, ends: sale.ends },
+      sale: { price: 4.5, starts: sale.starts, ends: sale.server_time + 100 },
       server_time: sale.server_time,
     }
     vi.spyOn(api, 'get').mockImplementation(async (url) => ({
@@ -109,9 +109,11 @@ it.each([false, true])(
       </QueryClientProvider>
     )
     expect(await screen.findByText('¥4.50')).toBeVisible()
+    expect(screen.getByRole('timer')).toHaveTextContent('00:01:40')
     expect(screen.getByText('¥10.00').tagName).toBe('DEL')
     await user.click(screen.getByRole('button', { name: 'Subscribe Now' }))
     const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByRole('timer')).toHaveTextContent(/00:01:3[89]|00:01:40/)
     expect(dialog.getByText('¥4.50')).toBeVisible()
     await user.click(dialog.getByRole('button', { name: 'Pay with Balance' }))
     expect(post).toHaveBeenCalledWith('/api/subscription/balance/pay', {
@@ -171,4 +173,56 @@ it('updates a group without overwriting other sales and confirms removal', async
       }),
     })
   )
+})
+
+it('resumes the actual offer deadline across tab sleep and never restarts on expiry', () => {
+  vi.useFakeTimers()
+  try {
+    const deadline = Date.now() + 86401000
+    const record = {
+      plan: {
+        id: 2,
+        title: 'Pro',
+        price_amount: 10,
+        currency: 'USD',
+        duration_unit: 'day' as const,
+        quota_reset_period: 'never' as const,
+        enabled: true,
+        sort_order: 0,
+        allow_balance_pay: true,
+        allow_wallet_overflow: true,
+        max_purchase_per_user: 0,
+        total_amount: 0,
+        duration_value: 1,
+      },
+      sale: { ...sale, ends: sale.server_time + 86401 },
+      server_time: sale.server_time,
+      saleDeadlineMs: deadline,
+    }
+    const view = render(<SalePrice record={record} eligible epay={false} />)
+    expect(screen.getByRole('timer')).toHaveTextContent('1 day 00:00:01')
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    expect(screen.getByRole('timer')).toHaveTextContent('23:59:59')
+    vi.setSystemTime(deadline - 1000)
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(screen.getByRole('timer')).toHaveTextContent('00:00:01')
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    expect(screen.getByRole('timer')).toHaveTextContent('Expired')
+    view.rerender(
+      <SalePrice
+        record={{ ...record, server_time: record.sale.ends }}
+        eligible
+        epay={false}
+      />
+    )
+    expect(screen.queryByRole('timer')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })

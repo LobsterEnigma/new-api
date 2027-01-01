@@ -34,6 +34,7 @@ func AllOption() ([]*Option, error) {
 func InitOptionMap() {
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = make(map[string]string)
+	common.OptionMap[business.ReviewStopOption] = business.DefaultReviewStop
 
 	// 添加原有的系统配置
 	common.OptionMap["FileUploadPermission"] = strconv.Itoa(common.FileUploadPermission)
@@ -277,6 +278,26 @@ func validateOptionValue(key string, value string) error {
 			}
 		}
 		return nil
+	}
+	if key == business.LevelOption {
+		policy, err := business.ParseLevelPolicy(value)
+		if err != nil {
+			return err
+		}
+		if policy.Enabled {
+			for _, level := range policy.Levels {
+				for group := range level.Groups {
+					if !ratio_setting.ContainsGroupRatio(group) {
+						return common.NewMessage("Invalid parameters")
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if key == business.ReviewStopOption {
+		_, err := business.ReviewStopDate(value)
+		return err
 	}
 	if key == business.OptionKey {
 		_, err := business.Parse(value)
