@@ -65,9 +65,6 @@ function ApiKeysPage(props: { premium: boolean }) {
     }
     return active
   }, [data])
-  const shell = props.premium
-    ? 'relative overflow-hidden rounded-[2rem] border border-sky-500/15 bg-[radial-gradient(circle_at_12%_0%,rgba(56,189,248,0.16),transparent_32%),linear-gradient(135deg,rgba(15,23,42,0.98),rgba(30,41,59,0.94))] p-3 shadow-[0_24px_80px_-38px_rgba(14,165,233,0.65)] sm:p-5'
-    : ''
   return (
     <ApiKeysProvider>
       <SectionPageLayout fixedContent>
@@ -76,29 +73,7 @@ function ApiKeysPage(props: { premium: boolean }) {
           <ApiKeysPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className={shell + (props.premium ? ' group' : '')}>
-            {props.premium && (
-              <>
-                <div
-                  aria-hidden='true'
-                  className='pointer-events-none absolute -top-28 -right-24 size-72 rounded-full bg-sky-300/10 blur-3xl transition-transform duration-700 group-hover:-translate-x-5 group-hover:translate-y-4'
-                />
-                <div
-                  aria-hidden='true'
-                  className='pointer-events-none absolute -bottom-28 -left-24 size-72 rounded-full bg-indigo-300/10 blur-3xl transition-transform duration-700 group-hover:translate-x-5 group-hover:-translate-y-4'
-                />
-              </>
-            )}
-            <div
-              className={
-                props.premium
-                  ? 'relative rounded-[1.5rem] border border-white/35 bg-white/55 p-1 shadow-[0_18px_60px_-36px_rgba(15,23,42,0.45)] backdrop-blur-2xl sm:p-2 dark:border-white/10 dark:bg-slate-950/45'
-                  : ''
-              }
-            >
-              <ApiKeysTable />
-            </div>
-          </div>
+          <ApiKeysTable premium={props.premium} />
         </SectionPageLayout.Content>
       </SectionPageLayout>
       <GroupSalesContext.Provider value={sales}>

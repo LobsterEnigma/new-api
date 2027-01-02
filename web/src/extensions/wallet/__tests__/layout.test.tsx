@@ -50,7 +50,25 @@ it('preserves a recharge draft across tabs and exposes order history', async () 
   render(
     <I18nextProvider i18n={i18n}>
       <EnhancedWallet
-        user={{ quota: 0, used_quota: 0, request_count: 1234 }}
+        user={{
+          quota: 0,
+          used_quota: 0,
+          request_count: 1234,
+          membership: {
+            rank: 0,
+            recharge: 25,
+            spend: 24,
+            recharge_days: 180,
+            spend_days: 90,
+            next: {
+              name: 'Silver',
+              recharge: 50,
+              spend: 20,
+              either: false,
+              discounts: { Codex: 5 },
+            },
+          },
+        }}
         loading={false}
         layout={defaultLayout}
         funds={<textarea aria-label='draft' />}
@@ -62,7 +80,13 @@ it('preserves a recharge draft across tabs and exposes order history', async () 
     </I18nextProvider>
   )
   expect(screen.getByText('1,234')).toBeVisible()
+  expect(screen.getByText(/Silver/)).toBeVisible()
+  expect(screen.getByText('Codex −5%')).toBeVisible()
+  expect(screen.getByText('$25.00 more to qualify')).toBeVisible()
+  expect(screen.getByText('Met')).toBeVisible()
+  expect(screen.getByText('Both targets required')).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+  expect(screen.queryByText(/25\.00/)).toBeNull()
   expect(screen.queryByText('1,234')).toBeNull()
   expect(screen.getAllByText('••••')).toHaveLength(3)
   fireEvent.click(screen.getByRole('button', { name: 'Show' }))

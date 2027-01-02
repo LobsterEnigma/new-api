@@ -26,12 +26,14 @@ import type {
   ResolvedSidebarView,
   SidebarBadges,
 } from '@/components/layout/types'
+import { activePlugins } from '@/extensions/business/registry'
 import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { useSidebarConfig } from './use-sidebar-config'
 import { useSidebarData } from './use-sidebar-data'
+import { useStatus } from './use-status'
 
 /** Sentinel key used for the root navigation in animation `key=` props */
 const ROOT_VIEW_KEY = '__root'
@@ -71,13 +73,20 @@ export function useSidebarView(): ResolvedSidebarView {
       })
   }, [configFilteredRoot, userRole])
 
+  const { status } = useStatus()
   const view = resolveSidebarView(pathname)
 
   if (view) {
     return {
       key: view.id,
       view,
-      navGroups: view.getNavGroups(t, badges),
+      navGroups: view.getNavGroups(
+        t,
+        badges,
+        userRole === ROLE.SUPER_ADMIN
+          ? activePlugins(status?.business_plugins)
+          : []
+      ),
     }
   }
 

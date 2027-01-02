@@ -8304,9 +8304,13 @@
     "Needs review": "À vérifier",
     "Below threshold": "Sous le seuil",
     "This node, last 10 minutes, up to 50,000 calls. Review keys with 4 switches or 4 subnets across 6+ calls. VPNs can cause false positives.": "Sur ce nœud, 50 000 appels maximum en 10 min. Vérifier après 4 changements ou 4 sous-réseaux sur au moins 6 appels. Faux positifs possibles avec un VPN.",
-    "Conversations stay in the database until a super admin manually deletes them. Each entry contains the last question and visible reply, which may be incomplete.": "Les échanges restent en base jusqu’à leur suppression manuelle par un super administrateur. La dernière question et la réponse visible peuvent être incomplètes.",
+    "No user text was recorded for this request.": "Aucun texte utilisateur enregistré pour cette requête.",
+    "No visible reply was recorded for this request.": "Aucune réponse visible enregistrée pour cette requête.",
+    "Conversation text is kept until manually deleted. Older records may be incomplete. Credentials are masked where detected.": "Texte conservé jusqu’à suppression manuelle. Les anciens échanges peuvent être incomplets. Les identifiants détectés sont masqués.",
     "Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.": "Compare les sous-réseaux par clé sans conserver les IP ni bloquer automatiquement.",
     "Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.": "Prévenez les utilisateurs avant activation. Les échanges sensibles sont conservés sans limite de durée. La désactivation arrête la collecte et conserve l’historique.",
-    "Permanently delete this conversation?": "Supprimer définitivement cet échange ?"
+    "Permanently delete this conversation?": "Supprimer définitivement cet échange ?",
+    "Both targets required": "Deux objectifs requis",
+    "Meet either target": "Un objectif suffit"
   }
 }

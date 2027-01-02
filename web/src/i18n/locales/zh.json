@@ -8304,9 +8304,13 @@
     "Needs review": "待复核",
     "Below threshold": "未达阈值",
     "This node, last 10 minutes, up to 50,000 calls. Review keys with 4 switches or 4 subnets across 6+ calls. VPNs can cause false positives.": "本节点近 10 分钟，最多 5 万次调用。同一密钥切换网段至少 4 次，或调用至少 6 次且涉及至少 4 个网段，标为待复核。VPN、切网均可能误报。",
-    "Conversations stay in the database until a super admin manually deletes them. Each entry contains the last question and visible reply, which may be incomplete.": "对话保存在数据库中，仅在超级管理员手动删除后移除。每条记录摘录最后一次提问和可见回复，内容可能不完整。",
+    "No user text was recorded for this request.": "这次请求没有记录到用户文本。",
+    "No visible reply was recorded for this request.": "这次请求没有记录到可见回复。",
+    "Conversation text is kept until manually deleted. Older records may be incomplete. Credentials are masked where detected.": "对话文本保留至手动删除。旧记录可能不完整，识别出的密钥等凭据会被遮盖。",
     "Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.": "按密钥比对临时网段标识。插件不保存 IP 地址，不自动封禁。",
     "Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.": "启用前请告知用户，对话可能含敏感信息，将长期保存。关闭插件停止记录，历史数据保留。",
-    "Permanently delete this conversation?": "永久删除这条对话记录？"
+    "Permanently delete this conversation?": "永久删除这条对话记录？",
+    "Both targets required": "需两项均达标",
+    "Meet either target": "任一项达标即可"
   }
 }

@@ -21,7 +21,6 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
@@ -35,12 +34,15 @@ import {
   TableCell,
 } from '@/components/ui/table'
 import { useDebounce } from '@/hooks/use-debounce'
+import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
+
+import { activePlugins } from './registry'
 
 type ReviewKind = 'sharing-review' | 'conversation-review'
 type Row = {
@@ -56,7 +58,7 @@ type Row = {
   switches?: number
   flagged?: boolean
 }
-type Content = { question: string; reply: string }
+type Content = { question?: string; reply?: string }
 
 function useReview<T>(path: string) {
   const viewer = useAuthStore((s) => s.auth.user?.id)
@@ -96,8 +98,16 @@ function Conversation({ row, onDeleted }: { row: Row; onDeleted: () => void }) {
         {row.username} #{row.user_id} · {row.model} · {formatTimestamp(row.at)}
       </p>
       {[
-        [t('User question'), query.data.question],
-        [t('AI reply'), query.data.reply],
+        [
+          t('User question'),
+          query.data.question ||
+            t('No user text was recorded for this request.'),
+        ],
+        [
+          t('AI reply'),
+          query.data.reply ||
+            t('No visible reply was recorded for this request.'),
+        ],
       ].map(([label, text]) => (
         <section key={label} className='rounded-xl border p-4'>
           <h3 className='mb-2 text-sm font-semibold'>{label}</h3>
@@ -105,7 +115,7 @@ function Conversation({ row, onDeleted }: { row: Row; onDeleted: () => void }) {
             className='text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap'
             dir='auto'
           >
-            {text || t('Not available')}
+            {text}
           </p>
         </section>
       ))}
@@ -313,33 +323,25 @@ function ReviewList({ kind }: { kind: ReviewKind }) {
   )
 }
 
-export function ReviewButton({ kind }: { kind: ReviewKind }) {
+export function ReviewSection({ kind }: { kind: ReviewKind }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const sharing = kind === 'sharing-review'
-  const title = sharing ? t('Redistribution review') : t('API conversations')
+  const { status, loading } = useStatus()
+  if (loading) return <LoadingState />
+  if (!activePlugins(status?.business_plugins).includes(kind)) {
+    return <p>{t('Plugin disabled')}</p>
+  }
   return (
-    <Dialog
-      open={open}
-      onOpenChange={setOpen}
-      title={title}
-      contentClassName='sm:max-w-4xl'
-      trigger={
-        <Button variant='outline' size='sm'>
-          {title}
-        </Button>
-      }
-      description={
-        sharing
+    <section className='bg-card mx-auto w-full max-w-6xl min-w-0 rounded-2xl border p-4 sm:p-6'>
+      <p className='text-muted-foreground mb-4 text-sm'>
+        {kind === 'sharing-review'
           ? t(
               'This node, last 10 minutes, up to 50,000 calls. Review keys with 4 switches or 4 subnets across 6+ calls. VPNs can cause false positives.'
             )
           : t(
-              'Conversations stay in the database until a super admin manually deletes them. Each entry contains the last question and visible reply, which may be incomplete.'
-            )
-      }
-    >
-      {open && <ReviewList kind={kind} />}
-    </Dialog>
+              'Conversation text is kept until manually deleted. Older records may be incomplete. Credentials are masked where detected.'
+            )}
+      </p>
+      <ReviewList key={kind} kind={kind} />
+    </section>
   )
 }

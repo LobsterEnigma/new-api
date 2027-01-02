@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { LevelCard } from '@/extensions/levels/LevelCard'
 import type { UserWalletData } from '@/features/wallet/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatQuota } from '@/lib/format'
@@ -41,7 +42,10 @@ import { Horizon } from './Horizon'
 import { walletColors, type WalletLayout } from './layout'
 
 export interface WalletSlots {
-  user: Pick<UserWalletData, 'quota' | 'used_quota' | 'request_count'> | null
+  user: Pick<
+    UserWalletData,
+    'quota' | 'used_quota' | 'request_count' | 'membership'
+  > | null
   loading: boolean
   rebates?: ReactNode
   funds: ReactNode
@@ -169,6 +173,7 @@ export default function EnhancedWallet(
           </dl>
         </div>
       </section>
+      <LevelCard membership={props.user?.membership} hidden={hidden} />
       {props.rebates}
       <Tabs
         value={tab === 'subscriptions' && !props.available ? 'funds' : tab}

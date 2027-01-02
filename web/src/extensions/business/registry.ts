@@ -35,17 +35,14 @@ const regularPluginIds = [
   'reading-overview',
   'usage-ui',
   'api-keys-ui',
+  'marketplace-ui',
   'level-campaigns',
   'first-topup',
 ] as const
 export const pluginIds = [...regularPluginIds, 'maintenance-mode'] as const
 
-// Keep reading saved manifests from older releases after retiring these UI plugins.
-const storedRegularPluginIds = [
-  ...regularPluginIds,
-  'marketplace-ui',
-  'overview-ui',
-] as const
+// Keep reading saved manifests from older releases after retiring the overview plugin.
+const storedRegularPluginIds = [...regularPluginIds, 'overview-ui'] as const
 export type PluginId = (typeof pluginIds)[number]
 
 export function activePlugins(value: unknown) {

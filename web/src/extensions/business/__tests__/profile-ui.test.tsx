@@ -62,6 +62,14 @@ vi.mock('@/features/profile/components/profile-settings-card', () => ({
 }))
 
 const profile: UserProfile = {
+  membership: {
+    rank: 1,
+    name: 'Silver',
+    recharge: 25,
+    spend: 0,
+    recharge_days: 30,
+    spend_days: 30,
+  },
   id: 42,
   username: 'preview_user',
   display_name: 'Preview User',
@@ -102,6 +110,7 @@ describe('switchable profile screen', () => {
       error: null,
     } as ReturnType<typeof useStatus>)
     render(<Profile />)
+    expect(screen.queryByText(/Silver/)).toBeNull()
     const entry = screen.queryByRole('button', { name: /Year in review/ })
     expect(!!entry).toBe(plugins.includes('year-review'))
   })

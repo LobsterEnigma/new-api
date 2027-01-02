@@ -277,10 +277,14 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   return (
-    <Card className='hover:ring-foreground/20 h-full min-w-0 gap-3 transition-colors'>
+    <Card
+      data-finish={Math.abs(props.model.vendor_id ?? props.model.id ?? 0) % 5}
+      className='hover:ring-foreground/20 h-full min-w-0 gap-3 transition-colors'
+    >
       <CardHeader className='flex flex-row items-start gap-3'>
         <div
           aria-hidden
+          data-slot='vendor-emblem'
           className='bg-muted/50 flex size-10 shrink-0 items-center justify-center rounded-lg'
         >
           {modelIcon || (
@@ -320,6 +324,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           {tags.length > 0 && (
             <div
               role='group'
+              data-slot='model-tags'
               aria-label={t('Tags')}
               className='text-muted-foreground flex min-w-0 items-baseline gap-1.5 text-xs'
             >
@@ -337,6 +342,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         </div>
         <div
           role='group'
+          data-slot='model-prices'
           aria-label={t('Pricing')}
           className='mt-auto flex min-w-0 flex-col gap-1.5'
         >

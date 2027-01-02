@@ -8,8 +8,8 @@ import {
 } from '../registry'
 
 describe('business plugin registry', () => {
-  it('keeps only retired marketplace entries inactive', () => {
-    const retiredIds = ['marketplace-ui', 'overview-ui']
+  it('keeps only retired overview entries inactive', () => {
+    const retiredIds = ['overview-ui']
     const legacy = retiredIds.map((id) => ({ id, version: 1, enabled: true }))
     const maintenance = { id: 'maintenance-mode', version: 1, enabled: true }
 
@@ -49,6 +49,11 @@ describe('business plugin registry', () => {
   })
 
   it('activates visual plugins only when they are enabled', () => {
+    expect(importManifest('{"id":"marketplace-ui","version":1}')).toEqual({
+      id: 'marketplace-ui',
+      version: 1,
+    })
+    expect(activePlugins(['marketplace-ui'])).toEqual(['marketplace-ui'])
     expect(activePlugins([])).toEqual([])
     expect(activePlugins(['profile-ui'])).toEqual(['profile-ui'])
     expect(importManifest('{"id":"profile-ui","version":1}')).toEqual({

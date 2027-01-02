@@ -3,6 +3,7 @@ package business
 import (
 	"cmp"
 	"hash/maphash"
+	"io"
 	"net/netip"
 	"slices"
 	"strings"
@@ -206,11 +207,10 @@ func ObserveCalls(c *gin.Context, model string, save func(Conversation) error) {
 	var capture *answerWriter
 	var question string
 	if records != nil && chat {
-		if v, ok := c.Get(common.KeyBodyStorage); ok {
-			if body, ok := v.(common.BodyStorage); ok && body.Size() <= 2<<20 {
-				if b, err := body.Bytes(); err == nil {
-					question = lastQuestion(b)
-				}
+		if body, err := common.GetBodyStorage(c); err == nil {
+			c.Request.Body = io.NopCloser(body)
+			if b, err := body.Bytes(); err == nil {
+				question = lastQuestion(b)
 			}
 		}
 		capture = &answerWriter{ResponseWriter: c.Writer}

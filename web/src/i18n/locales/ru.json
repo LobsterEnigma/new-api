@@ -8304,9 +8304,13 @@
     "Needs review": "Нужна проверка",
     "Below threshold": "Ниже порога",
     "This node, last 10 minutes, up to 50,000 calls. Review keys with 4 switches or 4 subnets across 6+ calls. VPNs can cause false positives.": "До 50 000 вызовов за 10 минут на этом узле. Проверяйте ключи с 4 сменами сети или 4 подсетями за 6 и более вызовов. VPN может дать ложный сигнал.",
-    "Conversations stay in the database until a super admin manually deletes them. Each entry contains the last question and visible reply, which may be incomplete.": "Диалоги хранятся в базе до ручного удаления суперадминистратором. Последний вопрос и видимый ответ могут быть неполными.",
+    "No user text was recorded for this request.": "Для этого запроса текст пользователя не записан.",
+    "No visible reply was recorded for this request.": "Видимый ответ для этого запроса не записан.",
+    "Conversation text is kept until manually deleted. Older records may be incomplete. Credentials are masked where detected.": "Текст хранится до ручного удаления. Старые записи могут быть неполными. Обнаруженные ключи скрыты.",
     "Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.": "Сравнивает временные идентификаторы подсетей по ключу без хранения IP и автоблокировки.",
     "Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.": "Предупредите пользователей о бессрочном хранении конфиденциальных сообщений. Отключение останавливает запись и сохраняет историю.",
-    "Permanently delete this conversation?": "Удалить этот диалог навсегда?"
+    "Permanently delete this conversation?": "Удалить этот диалог навсегда?",
+    "Both targets required": "Нужны оба условия",
+    "Meet either target": "Достаточно одного условия"
   }
 }

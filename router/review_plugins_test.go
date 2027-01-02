@@ -114,13 +114,26 @@ func TestAdminReviewPlugins(t *testing.T) {
 		assert.Contains(t, report, fmt.Sprintf(`"flagged":%t`, i == 4))
 		assert.NotContains(t, report, "10.0.")
 	}
+	// A large Codex request may end with tool results. The final visible
+	// question and the stream tail must survive both capture and persistence.
+	question := strings.Repeat("提问", 2000) + "最后一行"
+	reply := strings.Repeat("回答", 50000) + "回复结束"
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"instructions":"`+strings.Repeat("x", 2<<20)+`","input":[{"role":"user","content":[{"type":"input_text","text":"`+question+`"}]},{"role":"user","content":[{"type":"tool_result","content":"hidden"}]}]}`))
+	response = "data: " + `{"type":"response.output_text.delta","delta":"` + reply + `"}` + "\n\n"
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, req)
+	require.True(t, recorder.Body.String() == response)
+	var newest model.ConversationReview
+	require.NoError(t, model.DB.Order("archive_seq DESC").First(&newest).Error)
+	require.True(t, string(newest.Question) == question)
+	require.True(t, string(newest.Reply) == reply)
 	business.ConfigureReviews(`[{"id":"sharing-review","version":1,"enabled":true}]`)
 	assert.Equal(t, 404, get(root, chat).Code)
-	assert.Contains(t, get(admin, sharing).Body.String(), `"switches":4`)
+	assert.Contains(t, get(admin, sharing).Body.String(), `"calls":6`)
 	business.ConfigureReviews(both)
 	var saved []model.ConversationReview
 	require.NoError(t, model.DB.Order("archive_seq").Find(&saved).Error)
-	require.Len(t, saved, 5)
+	require.Len(t, saved, 6)
 	target := chat + "/" + saved[0].ID
 	assert.Contains(t, get(root, target).Body.String(), "first")
 	for _, role := range []int{0, -1, common.RoleCommonUser, admin} {

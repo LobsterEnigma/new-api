@@ -8304,9 +8304,13 @@
     "Needs review": "Cần xem xét",
     "Below threshold": "Dưới ngưỡng",
     "This node, last 10 minutes, up to 50,000 calls. Review keys with 4 switches or 4 subnets across 6+ calls. VPNs can cause false positives.": "Tối đa 50.000 lượt gọi trong 10 phút trên nút này. Kiểm tra khóa đổi mạng 4 lần hoặc dùng 4 mạng con trong ít nhất 6 lượt. VPN có thể gây báo nhầm.",
-    "Conversations stay in the database until a super admin manually deletes them. Each entry contains the last question and visible reply, which may be incomplete.": "Hội thoại được lưu đến khi siêu quản trị viên xóa thủ công. Câu hỏi cuối và câu trả lời hiển thị có thể không đầy đủ.",
+    "No user text was recorded for this request.": "Không ghi nhận văn bản người dùng cho yêu cầu này.",
+    "No visible reply was recorded for this request.": "Không ghi nhận phản hồi hiển thị cho yêu cầu này.",
+    "Conversation text is kept until manually deleted. Older records may be incomplete. Credentials are masked where detected.": "Nội dung được lưu đến khi xóa thủ công. Bản ghi cũ có thể thiếu. Thông tin xác thực được phát hiện sẽ bị che.",
     "Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.": "So sánh mã mạng con tạm theo khóa. Không lưu IP hay tự động chặn.",
     "Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.": "Hãy thông báo cho người dùng trước khi bật. Văn bản nhạy cảm được lưu vô thời hạn. Tắt để ngừng ghi và giữ lịch sử.",
-    "Permanently delete this conversation?": "Xóa vĩnh viễn hội thoại này?"
+    "Permanently delete this conversation?": "Xóa vĩnh viễn hội thoại này?",
+    "Both targets required": "Cần đạt cả hai",
+    "Meet either target": "Chỉ cần đạt một mục tiêu"
   }
 }

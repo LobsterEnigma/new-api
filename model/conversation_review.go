@@ -14,15 +14,15 @@ import (
 // Sequence provides stable paging. A separate public ID prevents stale deletes
 // from targeting a different row even if a database reuses a sequence number.
 type ConversationReview struct {
-	Sequence   int64  `gorm:"column:archive_seq;primaryKey;autoIncrement" json:"cursor,string"`
-	ID         string `gorm:"size:32;not null;uniqueIndex" json:"id"`
-	UserID     int    `gorm:"index" json:"user_id"`
-	KeyID      int    `json:"key_id"`
-	Username   string `gorm:"type:text" json:"username"`
-	ModelName  string `gorm:"type:text" json:"model"`
-	RecordedAt int64  `json:"at"`
-	Question   string `gorm:"type:text" json:"question,omitempty"`
-	Reply      string `gorm:"type:text" json:"reply,omitempty"`
+	Sequence   int64    `gorm:"column:archive_seq;primaryKey;autoIncrement" json:"cursor,string"`
+	ID         string   `gorm:"size:32;not null;uniqueIndex" json:"id"`
+	UserID     int      `gorm:"index" json:"user_id"`
+	KeyID      int      `json:"key_id"`
+	Username   string   `gorm:"type:text" json:"username"`
+	ModelName  string   `gorm:"type:text" json:"model"`
+	RecordedAt int64    `json:"at"`
+	Question   LongText `json:"question,omitempty"`
+	Reply      LongText `json:"reply,omitempty"`
 }
 
 func init() {
@@ -32,7 +32,7 @@ func init() {
 func SaveConversation(v business.Conversation) error {
 	row := ConversationReview{ID: common.GetUUID(), UserID: v.UserID, KeyID: v.KeyID,
 		Username: strings.ReplaceAll(v.Username, "\x00", "�"), ModelName: strings.ReplaceAll(v.Model, "\x00", "�"),
-		RecordedAt: v.At, Question: strings.ReplaceAll(v.Question, "\x00", "�"), Reply: strings.ReplaceAll(v.Reply, "\x00", "�")}
+		RecordedAt: v.At, Question: LongText(strings.ReplaceAll(v.Question, "\x00", "�")), Reply: LongText(strings.ReplaceAll(v.Reply, "\x00", "�"))}
 	// Never include conversation contents in slow-query or failed SQL logs.
 	return DB.Session(&gorm.Session{Logger: logger.Discard}).Create(&row).Error
 }

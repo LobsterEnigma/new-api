@@ -48,7 +48,8 @@ import type { NavGroup, SidebarBadges, SidebarView } from '../types'
  */
 function getSystemSettingsNavGroups(
   t: TFunction,
-  badges: SidebarBadges
+  badges: SidebarBadges,
+  plugins: readonly string[] = []
 ): NavGroup[] {
   return [
     {
@@ -86,7 +87,13 @@ function getSystemSettingsNavGroups(
         {
           title: t('Security & Limits'),
           icon: ShieldAlert,
-          items: getSecuritySectionNavItems(t),
+          items: getSecuritySectionNavItems(t).filter(({ url }) => {
+            const id = url.split('/').at(-1)
+            return (
+              (id !== 'sharing-review' && id !== 'conversation-review') ||
+              plugins.includes(id)
+            )
+          }),
         },
         {
           title: t('Console Content'),

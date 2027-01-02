@@ -37,7 +37,6 @@ import {
   readRegistry,
   type Registry,
 } from './registry'
-import { ReviewButton } from './ReviewButton'
 import { SaleSettings } from './SaleSettings'
 
 function ReviewSchedule({
@@ -143,6 +142,7 @@ export function BusinessSettings() {
     'year-review': t('Year in review'),
     'profile-ui': t('Profile studio'),
     'usage-ui': t('Usage logs studio'),
+    'marketplace-ui': t('Model Square'),
     'api-keys-ui': t('API keys studio'),
     'level-campaigns': t('Level campaigns'),
     'first-topup': t('First top-up rewards'),
@@ -281,18 +281,15 @@ export function BusinessSettings() {
                 />
               )}
             {(id === 'sharing-review' || id === 'conversation-review') && (
-              <>
-                <p className='text-muted-foreground text-sm'>
-                  {id === 'sharing-review'
-                    ? t(
-                        'Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.'
-                      )
-                    : t(
-                        'Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.'
-                      )}
-                </p>
-                {plugin?.enabled && <ReviewButton kind={id} />}
-              </>
+              <p className='text-muted-foreground text-sm'>
+                {id === 'sharing-review'
+                  ? t(
+                      'Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.'
+                    )
+                  : t(
+                      'Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.'
+                    )}
+              </p>
             )}
             {id === 'year-review' && plugin && (
               <ReviewSchedule

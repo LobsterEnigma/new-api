@@ -8304,9 +8304,13 @@
     "Needs review": "要確認",
     "Below threshold": "しきい値未満",
     "This node, last 10 minutes, up to 50,000 calls. Review keys with 4 switches or 4 subnets across 6+ calls. VPNs can cause false positives.": "このノードの直近10分、最大5万件。キーごとに4回以上の切替、または6件以上で4サブネット以上なら要確認。VPN で誤検出する場合があります。",
-    "Conversations stay in the database until a super admin manually deletes them. Each entry contains the last question and visible reply, which may be incomplete.": "会話は特権管理者が手動で削除するまで保存されます。最後の質問と表示された回答は一部欠ける場合があります。",
+    "No user text was recorded for this request.": "このリクエストのユーザーテキストは記録されていません。",
+    "No visible reply was recorded for this request.": "このリクエストの表示可能な回答は記録されていません。",
+    "Conversation text is kept until manually deleted. Older records may be incomplete. Credentials are masked where detected.": "会話は手動で削除するまで保存されます。過去の記録は一部欠ける場合があります。検出された認証情報はマスクされます。",
     "Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.": "一時的なサブネット識別子をキーごとに比較します。IP 保存や自動停止は行いません。",
     "Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.": "有効化前に利用者へ通知してください。機密情報を含む会話は無期限に保存されます。無効化すると記録を停止し履歴は保持します。",
-    "Permanently delete this conversation?": "この会話を完全に削除しますか？"
+    "Permanently delete this conversation?": "この会話を完全に削除しますか？",
+    "Both targets required": "両方の達成が必要",
+    "Meet either target": "いずれか一つで達成"
   }
 }

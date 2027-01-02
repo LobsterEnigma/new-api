@@ -24,11 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { flexRender } from '@tanstack/react-table'
 import {
   act,
   cleanup,
@@ -43,6 +39,7 @@ import { I18nextProvider } from 'react-i18next'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { useDataTable } from '@/components/data-table'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import {
@@ -83,10 +80,10 @@ function QuotaTable(props: { apiKey: ApiKey }) {
   const columns = useApiKeysColumns(now).filter(
     (column) => column.id === 'quota'
   )
-  const table = useReactTable({
+  const { table } = useDataTable({
     columns,
     data: [props.apiKey],
-    getCoreRowModel: getCoreRowModel(),
+    columnVisibilityStorageKey: false,
   })
   return (
     <table>
@@ -294,10 +291,10 @@ it('keeps a long amount within its column while showing the full amount in detai
   ).toHaveLength(2)
 })
 
-function KeysPage() {
+function KeysPage({ premium = false }: { premium?: boolean }) {
   return (
     <ApiKeysProvider>
-      <ApiKeysTable />
+      <ApiKeysTable premium={premium} />
       <Toaster />
     </ApiKeysProvider>
   )
@@ -306,7 +303,8 @@ function KeysPage() {
 async function renderKeysPage(
   status = 1,
   overrides: Partial<ApiKey> = {},
-  systemStatus: Record<string, unknown> = {}
+  systemStatus: Record<string, unknown> = {},
+  premium = false
 ) {
   let currentKey = { ...key, status, ...overrides }
   vi.mocked(api.get).mockImplementation(async (url) => {
@@ -335,7 +333,7 @@ async function renderKeysPage(
   const keysRoute = createRoute({
     getParentRoute: () => auth,
     path: 'keys/',
-    component: KeysPage,
+    component: () => <KeysPage premium={premium} />,
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([keysRoute])]),
@@ -715,4 +713,18 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   details = await screen.findByRole('dialog')
   expect(within(details).getByText('192.0.2.1')).toBeVisible()
   expect(within(details).getByText('2001:db8::1')).toBeVisible()
+})
+
+it('shows premium keys as masked cards and preserves selection in table view', async () => {
+  const { post } = await renderKeysPage(1, {}, {}, true)
+  const card = screen.getByRole('article', { name: key.name })
+  expect(within(card).getByText('default')).toBeInTheDocument()
+  await userEvent.click(within(card).getByRole('button', { name: 'Details' }))
+  expect(within(card).getByText('Last Used')).toBeVisible()
+  expect(post).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Select all' }))
+  expect(within(card).getByRole('checkbox')).toBeChecked()
+  await userEvent.click(screen.getByRole('button', { name: 'Table view' }))
+  expect(screen.getByRole('table')).toBeVisible()
+  expect(screen.getByRole('checkbox', { name: 'Select row' })).toBeChecked()
 })

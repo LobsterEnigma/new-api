@@ -67,7 +67,10 @@ function useGroupRatios(): Record<string, number | string> {
   return data ?? EMPTY_GROUP_RATIOS
 }
 
-export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
+export function useApiKeysColumns(
+  now: number,
+  premium = false
+): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
@@ -76,8 +79,14 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const justNowLabel = t('Just now')
-  return useMemo<ColumnDef<ApiKey>[]>(
-    () => [
+  return useMemo<ColumnDef<ApiKey>[]>(() => {
+    const actions: ColumnDef<ApiKey> = {
+      id: 'actions',
+      header: () => t('Actions'),
+      cell: ({ row }) => <DataTableRowActions row={row} />,
+      meta: premium ? undefined : { pinned: 'right' },
+    }
+    return [
       {
         id: 'select',
         header: ({ table }) => (
@@ -140,6 +149,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         enableSorting: false,
         size: 260,
       },
+      ...(premium ? [actions] : []),
       {
         id: 'quota',
         accessorKey: 'remain_quota',
@@ -226,13 +236,16 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         size: 180,
         meta: { mobileHidden: true },
       },
-      {
-        id: 'actions',
-        header: () => t('Actions'),
-        cell: ({ row }) => <DataTableRowActions row={row} />,
-        meta: { pinned: 'right' as const },
-      },
-    ],
-    [t, quotaUnit, now, groupRatios, shouldReduceMotion, locale, justNowLabel]
-  )
+      ...(!premium ? [actions] : []),
+    ]
+  }, [
+    premium,
+    t,
+    quotaUnit,
+    now,
+    groupRatios,
+    shouldReduceMotion,
+    locale,
+    justNowLabel,
+  ])
 }

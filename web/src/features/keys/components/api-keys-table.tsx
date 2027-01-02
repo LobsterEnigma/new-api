@@ -27,10 +27,12 @@ import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
   DataTablePage,
+  useDataTableViewMode,
   useDebouncedColumnFilter,
   useDataTable,
 } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Empty,
   EmptyDescription,
@@ -52,6 +54,7 @@ import {
   ERROR_MESSAGES,
 } from '../constants'
 import type { ApiKey } from '../types'
+import { ApiKeyCard } from './api-key-card'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
@@ -215,11 +218,16 @@ function ApiKeysMobileList({
   )
 }
 
-export function ApiKeysTable() {
+export function ApiKeysTable({ premium = false }: { premium?: boolean }) {
   const { t } = useTranslation()
   const { refreshTrigger } = useApiKeys()
   const [now, setNow] = useState(() => Date.now())
-  const columns = useApiKeysColumns(now)
+  const columns = useApiKeysColumns(now, premium)
+  const [viewMode, setViewMode] = useDataTableViewMode({
+    storageKey: 'api-keys:premium-view',
+    defaultMode: 'card',
+  })
+  const cards = premium && viewMode === 'card'
 
   useEffect(() => {
     const intervalId = window.setInterval(() => {
@@ -340,6 +348,18 @@ export function ApiKeysTable() {
 
   return (
     <DataTablePage
+      enableCardView={premium}
+      viewMode={viewMode}
+      onViewModeChange={setViewMode}
+      showMobileBulkActions={cards}
+      renderCard={(row) => (
+        <ApiKeyCard key={row.original.id} row={row} now={now} />
+      )}
+      cardGridClassName='grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] items-start gap-4 px-1 pt-1 pb-5'
+      className={premium ? 'min-w-0' : undefined}
+      tableClassName={
+        premium ? 'bg-card rounded-xl border-border/70' : undefined
+      }
       table={table}
       columns={columns}
       isLoading={isLoading}
@@ -351,6 +371,22 @@ export function ApiKeysTable() {
       skeletonKeyPrefix='api-keys-skeleton'
       applyHeaderSize
       toolbarProps={{
+        hideViewOptions: cards,
+        className: premium
+          ? 'rounded-2xl bg-muted/35 p-2.5 border border-border/65 [&_input]:bg-card [&_input]:rounded-xl'
+          : undefined,
+        preActions: cards ? (
+          <label className='text-muted-foreground flex cursor-pointer items-center gap-2 px-2 text-xs'>
+            <Checkbox
+              checked={table.getIsAllPageRowsSelected()}
+              indeterminate={table.getIsSomePageRowsSelected()}
+              onCheckedChange={(checked) =>
+                table.toggleAllPageRowsSelected(!!checked)
+              }
+            />
+            {t('Select all')}
+          </label>
+        ) : undefined,
         searchPlaceholder: t('Filter by name...'),
         searchDebounceMs: 500,
         additionalSearch: (
@@ -372,11 +408,18 @@ export function ApiKeysTable() {
         ],
       }}
       mobile={
-        <ApiKeysMobileList table={table} isLoading={isLoading} now={now} />
+        cards ? undefined : (
+          <ApiKeysMobileList table={table} isLoading={isLoading} now={now} />
+        )
       }
-      getRowClassName={(row) =>
-        isDisabledApiKeyRow(row.original) ? DISABLED_ROW_DESKTOP : undefined
-      }
+      getRowClassName={(row) => {
+        if (cards) {
+          return 'min-w-0 overflow-hidden rounded-[22px] border-border/80 bg-card p-0 shadow-[0_2px_4px_#15234606,0_6px_18px_-12px_#23385940] transition-shadow hover:shadow-[0_6px_24px_-10px_#23385945] data-[state=selected]:ring-2 data-[state=selected]:ring-primary/60'
+        }
+        return isDisabledApiKeyRow(row.original)
+          ? DISABLED_ROW_DESKTOP
+          : undefined
+      }}
       bulkActions={<DataTableBulkActions table={table} />}
     />
   )

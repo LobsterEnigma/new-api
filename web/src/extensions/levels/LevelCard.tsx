@@ -24,6 +24,7 @@ import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUSDPrice } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 export type Membership = {
   rank: number
@@ -42,112 +43,138 @@ export type Membership = {
   }
 }
 
-export function LevelCard({ membership: m }: { membership?: Membership }) {
+export function LevelCard({
+  membership: m,
+  hidden = false,
+}: {
+  membership?: Membership
+  hidden?: boolean
+}) {
   const { t, i18n } = useTranslation()
   if (!m) return null
-  const number = (n: number) => formatNumber(n, toIntlLocale(i18n.language))
   const next = m.next
-  const nextDiscounts = next?.discounts
-  const nextDiscountLabel = nextDiscounts
-    ? Object.entries(nextDiscounts)
-        .map(([group, off]) => `${group} −${number(off)}%`)
-        .join(' · ')
-    : ''
-  const progressValues = next
-    ? [
-        next.recharge > 0 ? (m.recharge * 100) / next.recharge : null,
-        next.spend > 0 ? (m.spend * 100) / next.spend : null,
-      ].filter((value): value is number => value !== null)
-    : []
-  const nextProgress = next
-    ? Math.min(
-        100,
-        Math.max(
-          0,
-          next.either
-            ? Math.max(...progressValues)
-            : Math.min(...progressValues)
-        )
-      )
-    : 100
+  const number = (value: number) =>
+    formatNumber(value, toIntlLocale(i18n.language))
+  const goals = (['recharge', 'spend'] as const).filter(
+    (key) => (next?.[key] ?? 0) > 0
+  )
+  const nextRates = Object.entries(next?.discounts ?? {})
   return (
-    <section className='via-card group via-background/80 relative mb-4 overflow-hidden rounded-2xl border border-amber-500/25 bg-gradient-to-br from-amber-500/10 to-violet-500/10 p-5 shadow-[0_18px_55px_-35px_rgba(245,158,11,0.7)]'>
-      <div
-        aria-hidden='true'
-        className='pointer-events-none absolute -top-16 -right-12 size-40 rounded-full bg-amber-300/10 blur-3xl transition-transform duration-700 group-hover:-translate-x-3 group-hover:translate-y-3'
-      />
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <h2 className='flex items-center gap-2 text-lg font-semibold break-all'>
-          <Crown className='size-5 text-amber-600 dark:text-amber-300' />
-          Lv.{m.rank} · {m.name ?? t('Standard rate')}
-        </h2>
-        {next && (
-          <span className='text-muted-foreground text-sm'>
-            {t('Next level')} · {next.name}
-          </span>
-        )}
-      </div>
-      {next && (
-        <div className='relative mt-4 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3'>
-          <div className='mb-2 flex items-center justify-between gap-3 text-sm'>
-            <span className='flex items-center gap-1.5 font-medium'>
-              <Flame className='size-4 animate-pulse text-orange-500' />
-              {t('Almost there')}
-            </span>
-            <span className='text-muted-foreground tabular-nums'>
-              {number(nextProgress)}%
-            </span>
+    <section
+      aria-label={t('User levels')}
+      className='bg-card text-card-foreground @container min-w-0 overflow-hidden rounded-2xl border shadow-sm'
+    >
+      <div className='flex flex-col gap-4 bg-linear-to-r from-amber-500/[0.075] via-transparent to-transparent px-4 py-4 @3xl:flex-row @3xl:items-center @3xl:gap-6 @3xl:px-6'>
+        <div className='flex min-w-0 items-center gap-3 @3xl:flex-1'>
+          <div className='flex size-11 shrink-0 items-center justify-center rounded-2xl border border-amber-500/30 bg-linear-to-br from-amber-50 to-amber-200/70 text-amber-900 shadow-xs dark:from-amber-300/15 dark:to-amber-500/5 dark:text-amber-300'>
+            <Crown className='size-5' aria-hidden />
           </div>
-          <div className='h-2 overflow-hidden rounded-full bg-amber-500/15'>
-            <div
-              className='h-full rounded-full bg-gradient-to-r from-orange-500 via-amber-400 to-yellow-300 shadow-[0_0_16px_rgba(251,146,60,0.75)] transition-[width] duration-700'
-              style={{ width: `${nextProgress}%` }}
-            />
-          </div>
-          <p className='text-muted-foreground mt-2 text-xs leading-relaxed'>
-            {t('Reach {{name}} to unlock {{discount}}.', {
-              name: next.name,
-              discount: nextDiscountLabel || t('new benefits'),
-            })}
-          </p>
-        </div>
-      )}
-      {m.discounts && (
-        <div className='mt-3 flex flex-wrap gap-2'>
-          {Object.entries(m.discounts).map(([group, off]) => (
-            <Badge variant='secondary' key={group}>
-              {group} · −{number(off)}%
-            </Badge>
-          ))}
-        </div>
-      )}
-      <div className='mt-4 grid gap-4 sm:grid-cols-2'>
-        {(['recharge', 'spend'] as const).map((key) => {
-          const days = key === 'recharge' ? m.recharge_days : m.spend_days
-          const label =
-            key === 'recharge' ? t('Credited top-ups') : t('Net spend')
-          const goal = next?.[key] ?? 0
-          if (!goal && !m[key]) return null
-          return (
-            <div key={key} className='space-y-2 text-sm'>
-              <div className='flex flex-wrap justify-between gap-2'>
-                <span>
-                  {label} · {days ? `${days} ${t('days')}` : t('All history')}
-                </span>
-                <strong className='tabular-nums'>
-                  {formatUSDPrice(m[key])}
-                  {goal > 0 && ` / ${formatUSDPrice(goal)}`}
-                </strong>
+          <div className='min-w-0 space-y-1.5 [overflow-wrap:anywhere]'>
+            <h2 className='text-base font-semibold tracking-tight'>
+              Lv.{m.rank} · {m.name || t('Standard rate')}
+            </h2>
+            {m.discounts && Object.keys(m.discounts).length > 0 && (
+              <div className='flex flex-wrap gap-1'>
+                {Object.entries(m.discounts).map(([group, off]) => (
+                  <Badge
+                    key={group}
+                    variant='secondary'
+                    className='max-w-full whitespace-normal'
+                  >
+                    {group} · −{number(off)}%
+                  </Badge>
+                ))}
               </div>
-              {goal > 0 && (
-                <Progress
-                  aria-label={label}
-                  value={Math.min(100, (m[key] * 100) / goal)}
-                />
-              )}
-            </div>
-          )
-        })}
+            )}
+            {next && (
+              <div className='text-muted-foreground flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs'>
+                <span>
+                  {t('Next level')} · {next.name}
+                </span>
+                {nextRates.map(([group, off]) => (
+                  <span
+                    key={group}
+                    className='font-medium text-amber-800 dark:text-amber-300'
+                  >
+                    {group} −{number(off)}%
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        {next && goals.length > 0 && !hidden && (
+          <div className='grid min-w-0 gap-4 @md:auto-cols-fr @md:grid-flow-col @3xl:flex-[2] @3xl:border-s @3xl:ps-6'>
+            {goals.map((key) => {
+              const goal = next[key]
+              const value = m[key]
+              const days = key === 'recharge' ? m.recharge_days : m.spend_days
+              const label =
+                key === 'recharge' ? t('Credited top-ups') : t('Net spend')
+              const met = value >= goal
+              const percent = Math.min(100, Math.max(0, (value * 100) / goal))
+              const gap = Math.ceil((goal - value) * 100 - 1e-8) / 100
+              return (
+                <div key={key} className='min-w-0 space-y-2 text-xs'>
+                  <div className='flex flex-wrap items-center justify-between gap-1'>
+                    <span className='font-medium'>
+                      {label}{' '}
+                      <span className='text-muted-foreground font-normal'>
+                        · {days ? `${days} ${t('days')}` : t('All history')}
+                      </span>
+                    </span>
+                    <span
+                      className={
+                        met
+                          ? 'font-medium text-emerald-700 dark:text-emerald-300'
+                          : 'font-medium text-amber-800 dark:text-amber-300'
+                      }
+                    >
+                      {met
+                        ? t('Met')
+                        : t('{{amount}} more to qualify', {
+                            amount: formatUSDPrice(gap),
+                          })}
+                    </span>
+                  </div>
+                  <div className='relative'>
+                    <Progress
+                      aria-label={label}
+                      value={percent}
+                      className={cn(
+                        '[&_[data-slot=progress-track]]:h-1.5 [&_[data-slot=progress-track]]:rounded-full [&_[data-slot=progress-indicator]]:rounded-full motion-safe:[&_[data-slot=progress-indicator]]:duration-700 motion-reduce:[&_[data-slot=progress-indicator]]:transition-none',
+                        met
+                          ? '[&_[data-slot=progress-indicator]]:bg-emerald-500'
+                          : '[&_[data-slot=progress-indicator]]:bg-linear-to-r [&_[data-slot=progress-indicator]]:from-amber-400 [&_[data-slot=progress-indicator]]:to-orange-500'
+                      )}
+                    />
+                    {!met && percent > 0 && (
+                      <span
+                        aria-hidden
+                        className='absolute top-1/2 -translate-x-1/2 -translate-y-1/2 motion-safe:transition-[left] motion-safe:duration-700'
+                        style={{ left: `clamp(6px, ${percent}%, 100% - 6px)` }}
+                      >
+                        <Flame className='size-4 fill-amber-300 text-orange-600 drop-shadow-sm motion-safe:animate-pulse' />
+                      </span>
+                    )}
+                  </div>
+                  <div className='text-muted-foreground flex flex-wrap justify-between gap-1 tabular-nums'>
+                    <span>
+                      {formatUSDPrice(value)} / {formatUSDPrice(goal)}
+                    </span>
+                    {goals.length > 1 && key === goals[0] && (
+                      <span>
+                        {next.either
+                          ? t('Meet either target')
+                          : t('Both targets required')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
     </section>
   )

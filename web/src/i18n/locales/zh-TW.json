@@ -8304,9 +8304,13 @@
     "Needs review": "待複核",
     "Below threshold": "未達門檻",
     "This node, last 10 minutes, up to 50,000 calls. Review keys with 4 switches or 4 subnets across 6+ calls. VPNs can cause false positives.": "本節點近 10 分鐘，最多 5 萬次呼叫。同一金鑰切換網段至少 4 次，或呼叫至少 6 次且涉及至少 4 個網段，標為待複核。VPN 可能造成誤報。",
-    "Conversations stay in the database until a super admin manually deletes them. Each entry contains the last question and visible reply, which may be incomplete.": "對話存入資料庫，僅在超級管理員手動刪除後移除。每筆摘錄最後一次提問和可見回覆，內容可能不完整。",
+    "No user text was recorded for this request.": "這次請求未記錄到使用者文字。",
+    "No visible reply was recorded for this request.": "這次請求未記錄到可見回覆。",
+    "Conversation text is kept until manually deleted. Older records may be incomplete. Credentials are masked where detected.": "對話文字保留至手動刪除。舊紀錄可能不完整，偵測到的憑證將被遮蔽。",
     "Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.": "按金鑰比對暫時網段識別碼。外掛不儲存 IP，也不自動封鎖。",
     "Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.": "啟用前請告知使用者，對話可能包含敏感資訊並將長期保存。停用後停止記錄，保留歷史資料。",
-    "Permanently delete this conversation?": "永久刪除這筆對話紀錄？"
+    "Permanently delete this conversation?": "永久刪除這筆對話紀錄？",
+    "Both targets required": "需兩項均達標",
+    "Meet either target": "任一項達標即可"
   }
 }

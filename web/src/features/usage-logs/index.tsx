@@ -24,7 +24,6 @@ import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { activePlugins } from '@/extensions/business/registry'
-import { ReviewButton } from '@/extensions/business/ReviewButton'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 import { useStatus } from '@/hooks/use-status'
@@ -74,10 +73,7 @@ function UsageLogsContent(props: { premium: boolean }) {
     affinityDialogOpen,
     setAffinityDialogOpen,
   } = useUsageLogsContext()
-  const { status } = useStatus()
-  const plugins = activePlugins(status?.business_plugins)
-  const { canManageScope, isAdminView, isRootView, viewScope, setViewScope } =
-    useLogsViewScope()
+  const { canManageScope, viewScope, setViewScope } = useLogsViewScope()
   const tabNavGroups = useMemo<NavGroup[]>(
     () => [
       {
@@ -164,19 +160,6 @@ function UsageLogsContent(props: { premium: boolean }) {
                 />
               </>
             )}
-            {activeCategory === 'common' &&
-              isAdminView &&
-              (plugins.includes('sharing-review') ||
-                (isRootView && plugins.includes('conversation-review'))) && (
-                <div className='relative flex flex-wrap gap-2'>
-                  {plugins.includes('sharing-review') && (
-                    <ReviewButton kind='sharing-review' />
-                  )}
-                  {isRootView && plugins.includes('conversation-review') && (
-                    <ReviewButton kind='conversation-review' />
-                  )}
-                </div>
-              )}
             {showTaskSwitcher && (
               <Tabs value={activeCategory} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>

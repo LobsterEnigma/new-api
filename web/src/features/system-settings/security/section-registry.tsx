@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ReviewSection } from '@/extensions/business/ReviewSection'
+
 import { RateLimitSection } from '../request-limits/rate-limit-section'
 import { SSRFSection } from '../request-limits/ssrf-section'
 import { TokenLimitSection } from '../request-limits/token-limit-section'
@@ -76,6 +78,16 @@ const SECURITY_SECTIONS = [
         }}
       />
     ),
+  },
+  {
+    id: 'conversation-review',
+    titleKey: 'API conversations',
+    build: () => <ReviewSection kind='conversation-review' />,
+  },
+  {
+    id: 'sharing-review',
+    titleKey: 'Redistribution review',
+    build: () => <ReviewSection kind='sharing-review' />,
   },
 ] as const
 
