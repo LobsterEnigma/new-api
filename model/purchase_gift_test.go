@@ -509,6 +509,49 @@ func TestPurchaseGiftConcurrentTopUpsWithOneCodeBothCreditTheirWallets(t *testin
 	assert.EqualValues(t, 1, admin[0].SoldOutOrders)
 }
 
+func TestFirstTopUpCampaignIsIdempotentAndAddsBonusQuota(t *testing.T) {
+	setupPurchaseGiftTest(t, false)
+	require.NoError(t, DB.AutoMigrate(&TopUp{}, &User{}))
+	updatePurchaseGiftsEnabled(t, false)
+	raw, err := common.Marshal(business.Registry{{ID: business.FirstTopUp, Version: 1, Enabled: true}})
+	require.NoError(t, err)
+	require.NoError(t, DB.Model(&Option{}).Where(&Option{Key: business.OptionKey}).Update("value", string(raw)).Error)
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap[business.OptionKey] = string(raw)
+	common.OptionMapRWMutex.Unlock()
+	campaign, err := SavePurchaseGiftCampaign(PurchaseGiftCampaignInput{
+		Enabled: true, Kind: PurchaseGiftTopUp, TargetQuota: 100, PluginID: business.FirstTopUp,
+		FirstTopUpOnly: true, BonusQuota: 50, Label: "First", Description: "Welcome",
+	})
+	require.NoError(t, err)
+	_, err = ImportPurchaseGiftCodes(campaign.ID, []string{"FIRST-ONLY"})
+	require.NoError(t, err)
+	userID := 101
+	require.NoError(t, DB.Create(&User{Id: userID, Username: "first-topup-user", Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, DB.Create(&TopUp{UserId: userID, TradeNo: "first-order", Status: common.TopUpStatusSuccess}).Error)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return GrantPurchaseGiftForTopUpTx(tx, &TopUp{UserId: userID, TradeNo: "first-order"}, 100)
+	}))
+	assert.Equal(t, 50, getUserQuotaForPurchaseGiftTest(t, userID))
+	owned, err := ListOwnedPurchaseGiftCodes(userID)
+	require.NoError(t, err)
+	require.Len(t, owned, 1)
+	require.NoError(t, DB.Create(&TopUp{UserId: userID, TradeNo: "second-order", Status: common.TopUpStatusSuccess}).Error)
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return GrantPurchaseGiftForTopUpTx(tx, &TopUp{UserId: userID, TradeNo: "second-order"}, 100)
+	}))
+	owned, err = ListOwnedPurchaseGiftCodes(userID)
+	require.NoError(t, err)
+	assert.Len(t, owned, 1)
+}
+
+func getUserQuotaForPurchaseGiftTest(t *testing.T, userID int) int {
+	t.Helper()
+	var user User
+	require.NoError(t, DB.Select("quota").First(&user, userID).Error)
+	return user.Quota
+}
+
 func TestYearReview(t *testing.T) {
 	setupPurchaseGiftTest(t, false)
 	require.NoError(t, DB.AutoMigrate(&QuotaData{}))

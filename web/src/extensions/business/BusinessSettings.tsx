@@ -37,6 +37,7 @@ import {
   readRegistry,
   type Registry,
 } from './registry'
+import { ReviewButton } from './ReviewButton'
 import { SaleSettings } from './SaleSettings'
 
 function ReviewSchedule({
@@ -130,6 +131,8 @@ export function BusinessSettings() {
     rebate: t('Rebate'),
     'subscription-enhancer': t('Subscription groups'),
     'maintenance-mode': t('Maintenance mode'),
+    'sharing-review': t('Redistribution review'),
+    'conversation-review': t('API conversations'),
     'topup-history': t('User top-up records'),
     'quota-expiration': t('Top-up quota expiration'),
     'purchase-gifts': t('Purchase gifts'),
@@ -141,6 +144,8 @@ export function BusinessSettings() {
     'profile-ui': t('Profile studio'),
     'usage-ui': t('Usage logs studio'),
     'api-keys-ui': t('API keys studio'),
+    'level-campaigns': t('Level campaigns'),
+    'first-topup': t('First top-up rewards'),
   }
   return (
     <div className='bg-card mx-auto max-w-2xl divide-y rounded-2xl border px-5 sm:px-7'>
@@ -275,6 +280,20 @@ export function BusinessSettings() {
                   disabled={busy}
                 />
               )}
+            {(id === 'sharing-review' || id === 'conversation-review') && (
+              <>
+                <p className='text-muted-foreground text-sm'>
+                  {id === 'sharing-review'
+                    ? t(
+                        'Compare temporary subnet identifiers per API key without storing IP addresses. No automatic blocking.'
+                      )
+                    : t(
+                        'Notify users before enabling. Sensitive conversation text is retained indefinitely. Disabling stops recording and preserves history.'
+                      )}
+                </p>
+                {plugin?.enabled && <ReviewButton kind={id} />}
+              </>
+            )}
             {id === 'year-review' && plugin && (
               <ReviewSchedule
                 key={stop}
@@ -313,6 +332,15 @@ export function BusinessSettings() {
             )}
             {plugin?.id === 'purchase-gifts' && plugin.enabled && (
               <PurchaseGiftSettings disabled={busy} />
+            )}
+            {plugin?.id === 'level-campaigns' && plugin.enabled && (
+              <PurchaseGiftSettings
+                disabled={busy}
+                pluginId='level-campaigns'
+              />
+            )}
+            {plugin?.id === 'first-topup' && plugin.enabled && (
+              <PurchaseGiftSettings disabled={busy} pluginId='first-topup' />
             )}
             {id === 'rebate' && (
               <p className='text-muted-foreground text-sm'>

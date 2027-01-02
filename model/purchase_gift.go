@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -27,6 +28,7 @@ const (
 	purchaseGiftClaimedCode          = "claimed"
 	maxPurchaseGiftCodesPerImport    = 5000
 	maxPurchaseGiftAmountCents       = int64(100_000_000_000)
+	maxPurchaseGiftBonusQuota        = int64(common.MaxWalletQuota)
 )
 
 var (
@@ -50,6 +52,12 @@ type PurchaseGiftCampaign struct {
 	PlanID            int    `json:"plan_id" gorm:"not null;default:0;index:idx_purchase_gift_match"`
 	Label             string `json:"label" gorm:"type:varchar(120);not null"`
 	Description       string `json:"description" gorm:"type:varchar(2000);not null;default:''"`
+	PluginID          string `json:"plugin_id" gorm:"type:varchar(32);not null;default:'purchase-gifts';index:idx_purchase_gift_match"`
+	RequiredLevel     int    `json:"required_level" gorm:"not null;default:0;index:idx_purchase_gift_match"`
+	FirstTopUpOnly    bool   `json:"first_top_up_only" gorm:"not null;default:false;index:idx_purchase_gift_match"`
+	BonusQuota        int64  `json:"bonus_quota" gorm:"type:bigint;not null;default:0"`
+	Starts            int64  `json:"starts" gorm:"type:bigint;not null;default:0;index:idx_purchase_gift_match"`
+	Ends              int64  `json:"ends" gorm:"type:bigint;not null;default:0;index:idx_purchase_gift_match"`
 	CreatedAt         int64  `json:"created_at" gorm:"type:bigint;not null"`
 	UpdatedAt         int64  `json:"updated_at" gorm:"type:bigint;not null"`
 }
@@ -86,7 +94,19 @@ type PurchaseGiftCampaignInput struct {
 	PlanID            int    `json:"plan_id"`
 	Label             string `json:"label"`
 	Description       string `json:"description"`
+	PluginID          string `json:"plugin_id"`
+	RequiredLevel     int    `json:"required_level"`
+	FirstTopUpOnly    bool   `json:"first_top_up_only"`
+	BonusQuota        int64  `json:"bonus_quota"`
+	Starts            int64  `json:"starts"`
+	Ends              int64  `json:"ends"`
 }
+
+var resolveUserLevelRank func(userID int) int
+
+// SetUserLevelRankResolver is registered by the level extension from the host
+// package. Keeping the callback here avoids a model-to-extension import cycle.
+func SetUserLevelRankResolver(resolve func(userID int) int) { resolveUserLevelRank = resolve }
 
 type PurchaseGiftCampaignAdmin struct {
 	Campaign       PurchaseGiftCampaign `json:"campaign"`
@@ -104,6 +124,12 @@ type PublicPurchaseGift struct {
 	PlanID            int    `json:"plan_id,omitempty"`
 	Label             string `json:"label"`
 	Description       string `json:"description"`
+	PluginID          string `json:"plugin_id,omitempty"`
+	RequiredLevel     int    `json:"required_level,omitempty"`
+	FirstTopUpOnly    bool   `json:"first_top_up_only,omitempty"`
+	BonusQuota        int64  `json:"bonus_quota,omitempty"`
+	Starts            int64  `json:"starts,omitempty"`
+	Ends              int64  `json:"ends,omitempty"`
 }
 
 type OwnedPurchaseGiftCode struct {
@@ -116,8 +142,14 @@ type OwnedPurchaseGiftCode struct {
 }
 
 func validatePurchaseGiftCampaign(input PurchaseGiftCampaignInput) error {
+	if input.PluginID == "" {
+		input.PluginID = business.PurchaseGifts
+	}
 	if input.ID < 0 || input.Label == "" || strings.TrimSpace(input.Label) != input.Label || !utf8.ValidString(input.Label) || len(input.Label) > 120 ||
-		strings.TrimSpace(input.Description) != input.Description || !utf8.ValidString(input.Description) || len(input.Description) > 2000 {
+		strings.TrimSpace(input.Description) != input.Description || !utf8.ValidString(input.Description) || len(input.Description) > 2000 ||
+		!slices.Contains([]string{business.PurchaseGifts, business.LevelCampaigns, business.FirstTopUp}, input.PluginID) ||
+		input.RequiredLevel < 0 || input.RequiredLevel > 30 || input.BonusQuota < 0 || input.BonusQuota > maxPurchaseGiftBonusQuota ||
+		(input.Starts == 0) != (input.Ends == 0) || (input.Starts != 0 && input.Ends <= input.Starts) {
 		return ErrInvalidPurchaseGift
 	}
 	switch input.Kind {
@@ -148,12 +180,19 @@ func validatePurchaseGiftCampaign(input PurchaseGiftCampaignInput) error {
 }
 
 func SavePurchaseGiftCampaign(input PurchaseGiftCampaignInput) (*PurchaseGiftCampaign, error) {
+	if input.PluginID == "" {
+		input.PluginID = business.PurchaseGifts
+	}
 	if err := validatePurchaseGiftCampaign(input); err != nil {
 		return nil, err
 	}
 	var saved PurchaseGiftCampaign
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := RequireBusinessPlugin(tx, business.PurchaseGifts); err != nil {
+		pluginID := input.PluginID
+		if pluginID == "" {
+			pluginID = business.PurchaseGifts
+		}
+		if err := RequireBusinessPlugin(tx, pluginID); err != nil {
 			return err
 		}
 		if input.Kind == PurchaseGiftSubscription && input.Enabled {
@@ -166,7 +205,7 @@ func SavePurchaseGiftCampaign(input PurchaseGiftCampaignInput) (*PurchaseGiftCam
 			}
 		}
 		if input.Enabled {
-			query := tx.Model(&PurchaseGiftCampaign{}).Where("enabled = ? AND kind = ? AND trigger_type = ? AND target_quota = ? AND target_amount_cents = ? AND plan_id = ?", true, input.Kind, input.Trigger, input.TargetQuota, input.TargetAmountCents, input.PlanID)
+			query := tx.Model(&PurchaseGiftCampaign{}).Where("enabled = ? AND kind = ? AND trigger_type = ? AND target_quota = ? AND target_amount_cents = ? AND plan_id = ? AND plugin_id = ?", true, input.Kind, input.Trigger, input.TargetQuota, input.TargetAmountCents, input.PlanID, input.PluginID)
 			if input.ID > 0 {
 				query = query.Where("id <> ?", input.ID)
 			}
@@ -180,7 +219,7 @@ func SavePurchaseGiftCampaign(input PurchaseGiftCampaignInput) (*PurchaseGiftCam
 		}
 		now := common.GetTimestamp()
 		if input.ID == 0 {
-			saved = PurchaseGiftCampaign{Enabled: input.Enabled, Kind: input.Kind, Trigger: input.Trigger, TargetQuota: input.TargetQuota, TargetAmountCents: input.TargetAmountCents, PlanID: input.PlanID, Label: input.Label, Description: input.Description, CreatedAt: now, UpdatedAt: now}
+			saved = PurchaseGiftCampaign{Enabled: input.Enabled, Kind: input.Kind, Trigger: input.Trigger, TargetQuota: input.TargetQuota, TargetAmountCents: input.TargetAmountCents, PlanID: input.PlanID, Label: input.Label, Description: input.Description, PluginID: input.PluginID, RequiredLevel: input.RequiredLevel, FirstTopUpOnly: input.FirstTopUpOnly, BonusQuota: input.BonusQuota, Starts: input.Starts, Ends: input.Ends, CreatedAt: now, UpdatedAt: now}
 			return tx.Create(&saved).Error
 		}
 		if err := lockForUpdate(tx).First(&saved, input.ID).Error; err != nil {
@@ -189,6 +228,8 @@ func SavePurchaseGiftCampaign(input PurchaseGiftCampaignInput) (*PurchaseGiftCam
 		saved.Enabled, saved.Kind, saved.Trigger = input.Enabled, input.Kind, input.Trigger
 		saved.TargetQuota, saved.TargetAmountCents, saved.PlanID = input.TargetQuota, input.TargetAmountCents, input.PlanID
 		saved.Label, saved.Description, saved.UpdatedAt = input.Label, input.Description, now
+		saved.PluginID, saved.RequiredLevel, saved.FirstTopUpOnly = input.PluginID, input.RequiredLevel, input.FirstTopUpOnly
+		saved.BonusQuota, saved.Starts, saved.Ends = input.BonusQuota, input.Starts, input.Ends
 		return tx.Save(&saved).Error
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) && input.ID > 0 {
@@ -200,9 +241,21 @@ func SavePurchaseGiftCampaign(input PurchaseGiftCampaignInput) (*PurchaseGiftCam
 	return &saved, nil
 }
 
-func ListPurchaseGiftCampaignsAdmin() ([]PurchaseGiftCampaignAdmin, error) {
+func ListPurchaseGiftCampaignsAdmin(pluginIDs ...string) ([]PurchaseGiftCampaignAdmin, error) {
+	pluginID := ""
+	if len(pluginIDs) > 0 {
+		pluginID = pluginIDs[0]
+	}
 	var campaigns []PurchaseGiftCampaign
-	if err := DB.Order("id desc").Find(&campaigns).Error; err != nil {
+	query := DB.Order("id desc")
+	if pluginID != "" {
+		if pluginID == business.PurchaseGifts {
+			query = query.Where("plugin_id = ? OR plugin_id = ''", pluginID)
+		} else {
+			query = query.Where("plugin_id = ?", pluginID)
+		}
+	}
+	if err := query.Find(&campaigns).Error; err != nil {
 		return nil, err
 	}
 	result := make([]PurchaseGiftCampaignAdmin, 0, len(campaigns))
@@ -284,7 +337,7 @@ func DeleteUnusedPurchaseGiftCodes(campaignID int) (int64, error) {
 	return deleted, err
 }
 
-func ListPublicPurchaseGifts() ([]PublicPurchaseGift, error) {
+func ListPublicPurchaseGifts(userIDs ...int) ([]PublicPurchaseGift, error) {
 	offers := make([]PublicPurchaseGift, 0)
 	stock := DB.Model(&PurchaseGiftCode{}).Select("1").
 		Where("campaign_id = purchase_gift_campaigns.id AND status = ?", purchaseGiftAvailable)
@@ -293,10 +346,24 @@ func ListPublicPurchaseGifts() ([]PublicPurchaseGift, error) {
 	matches := DB.Table("purchase_gift_campaigns AS other").Select("1").
 		Where("other.enabled = ? AND other.id <> purchase_gift_campaigns.id AND other.kind = purchase_gift_campaigns.kind AND other.trigger_type = purchase_gift_campaigns.trigger_type AND other.target_quota = purchase_gift_campaigns.target_quota AND other.target_amount_cents = purchase_gift_campaigns.target_amount_cents AND other.plan_id = purchase_gift_campaigns.plan_id", true)
 	err := DB.Model(&PurchaseGiftCampaign{}).
-		Select("id", "kind", "trigger_type", "target_quota", "target_amount_cents", "plan_id", "label", "description").
+		Select("id", "kind", "trigger_type", "target_quota", "target_amount_cents", "plan_id", "label", "description", "plugin_id", "required_level", "first_top_up_only", "bonus_quota", "starts", "ends").
 		Where("enabled = ? AND EXISTS (?) AND NOT EXISTS (?)", true, stock, matches).
 		Order("id asc").Scan(&offers).Error
-	return offers, err
+	if err != nil || len(userIDs) == 0 {
+		return offers, err
+	}
+	visible := offers[:0]
+	for _, offer := range offers {
+		campaign := PurchaseGiftCampaign{ID: offer.ID, Enabled: true, Kind: offer.Kind, Trigger: offer.Trigger, TargetQuota: offer.TargetQuota, TargetAmountCents: offer.TargetAmountCents, PlanID: offer.PlanID, Label: offer.Label, Description: offer.Description, PluginID: offer.PluginID, RequiredLevel: offer.RequiredLevel, FirstTopUpOnly: offer.FirstTopUpOnly, BonusQuota: offer.BonusQuota, Starts: offer.Starts, Ends: offer.Ends}
+		ok, eligibilityErr := purchaseGiftCampaignEligible(DB, campaign, userIDs[0], "", common.GetTimestamp())
+		if eligibilityErr != nil {
+			return nil, eligibilityErr
+		}
+		if ok {
+			visible = append(visible, offer)
+		}
+	}
+	return visible, nil
 }
 
 func ListOwnedPurchaseGiftCodes(userID int) ([]OwnedPurchaseGiftCode, error) {
@@ -321,11 +388,46 @@ func PurchaseGiftsEnabled() bool {
 	return registry.Enabled(business.PurchaseGifts)
 }
 
+func purchaseGiftPluginEnabled(pluginID string) bool {
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap[business.OptionKey]
+	common.OptionMapRWMutex.RUnlock()
+	registry, _ := business.Parse(raw)
+	return registry.Enabled(pluginID)
+}
+
+func purchaseGiftCampaignEligible(tx *gorm.DB, campaign PurchaseGiftCampaign, userID int, orderRef string, now int64) (bool, error) {
+	pluginID := campaign.PluginID
+	if pluginID == "" {
+		pluginID = business.PurchaseGifts
+	}
+	if !purchaseGiftPluginEnabled(pluginID) || (campaign.Starts != 0 && (now < campaign.Starts || now >= campaign.Ends)) {
+		return false, nil
+	}
+	if campaign.RequiredLevel > 0 && (resolveUserLevelRank == nil || resolveUserLevelRank(userID) < campaign.RequiredLevel) {
+		return false, nil
+	}
+	if campaign.FirstTopUpOnly {
+		var count int64
+		query := tx.Model(&TopUp{}).Where("user_id = ? AND status = ?", userID, common.TopUpStatusSuccess)
+		if orderRef != "" {
+			query = query.Where("trade_no <> ?", orderRef)
+		}
+		if err := query.Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // GrantPurchaseGiftTx is called from a successful payment transaction. The
 // durable unique order claim makes callback retries idempotent. Empty stock
 // produces a sold-out claim without altering the purchase transaction outcome.
 func GrantPurchaseGiftTx(tx *gorm.DB, userID int, kind string, orderRef string, quota int64, planID int) error {
-	if !PurchaseGiftsEnabled() {
+	if !PurchaseGiftsEnabled() && !purchaseGiftPluginEnabled(business.LevelCampaigns) && !purchaseGiftPluginEnabled(business.FirstTopUp) {
 		return nil
 	}
 	if tx == nil || userID <= 0 || orderRef == "" || len(orderRef) > 255 {
@@ -351,14 +453,24 @@ func GrantPurchaseGiftTx(tx *gorm.DB, userID int, kind string, orderRef string, 
 	if err := query.Order("id asc").Limit(2).Find(&campaigns).Error; err != nil {
 		return err
 	}
-	if len(campaigns) != 1 {
+	eligible := campaigns[:0]
+	for _, campaign := range campaigns {
+		ok, err := purchaseGiftCampaignEligible(tx, campaign, userID, orderRef, common.GetTimestamp())
+		if err != nil {
+			return err
+		}
+		if ok {
+			eligible = append(eligible, campaign)
+		}
+	}
+	if len(eligible) != 1 {
 		return nil
 	}
-	return claimPurchaseGiftCampaignTx(tx, campaigns[0], userID, kind, orderRef)
+	return claimPurchaseGiftCampaignTx(tx, eligible[0], userID, kind, orderRef)
 }
 
 func GrantPurchaseGiftForTopUpTx(tx *gorm.DB, topUp *TopUp, quota int64) error {
-	if !PurchaseGiftsEnabled() {
+	if !PurchaseGiftsEnabled() && !purchaseGiftPluginEnabled(business.LevelCampaigns) && !purchaseGiftPluginEnabled(business.FirstTopUp) {
 		return nil
 	}
 	if tx == nil || topUp == nil || topUp.UserId <= 0 || topUp.TradeNo == "" || len(topUp.TradeNo) > 255 || quota <= 0 || quota > common.MaxWalletQuota {
@@ -379,7 +491,14 @@ func GrantPurchaseGiftForTopUpTx(tx *gorm.DB, topUp *TopUp, quota int64) error {
 			return err
 		}
 		if len(paidCampaigns) == 1 {
-			return claimPurchaseGiftCampaignTx(tx, paidCampaigns[0], topUp.UserId, PurchaseGiftTopUp, topUp.TradeNo)
+			ok, err := purchaseGiftCampaignEligible(tx, paidCampaigns[0], topUp.UserId, topUp.TradeNo, common.GetTimestamp())
+			if err != nil {
+				return err
+			}
+			if ok {
+				return claimPurchaseGiftCampaignTx(tx, paidCampaigns[0], topUp.UserId, PurchaseGiftTopUp, topUp.TradeNo)
+			}
+			return nil
 		}
 		if len(paidCampaigns) > 1 {
 			return nil
@@ -393,6 +512,13 @@ func GrantPurchaseGiftForTopUpTx(tx *gorm.DB, topUp *TopUp, quota int64) error {
 	if len(campaigns) != 1 {
 		return nil
 	}
+	ok, err := purchaseGiftCampaignEligible(tx, campaigns[0], topUp.UserId, topUp.TradeNo, common.GetTimestamp())
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
 	return claimPurchaseGiftCampaignTx(tx, campaigns[0], topUp.UserId, PurchaseGiftTopUp, topUp.TradeNo)
 }
 
@@ -402,7 +528,11 @@ func claimPurchaseGiftCampaignTx(tx *gorm.DB, campaign PurchaseGiftCampaign, use
 		return err
 	}
 	registry, err := business.Parse(config.Value)
-	if err != nil || !registry.Enabled(business.PurchaseGifts) {
+	pluginID := campaign.PluginID
+	if pluginID == "" {
+		pluginID = business.PurchaseGifts
+	}
+	if err != nil || !registry.Enabled(pluginID) {
 		return nil
 	}
 
@@ -412,6 +542,11 @@ func claimPurchaseGiftCampaignTx(tx *gorm.DB, campaign PurchaseGiftCampaign, use
 	}
 	if existing.ID != 0 {
 		return nil
+	}
+	if campaign.BonusQuota > 0 {
+		if err := creditTopUpQuota(tx, userID, int(campaign.BonusQuota), nil); err != nil {
+			return err
+		}
 	}
 
 	claim := PurchaseGiftClaim{

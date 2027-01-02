@@ -75,6 +75,12 @@ it('creates a quota-triggered campaign and closes the form after save', async ()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
   expect(save).toHaveBeenCalledWith(endpoint, {
+    plugin_id: 'purchase-gifts',
+    first_top_up_only: false,
+    starts: 0,
+    ends: 0,
+    bonus_quota: 0,
+    required_level: 0,
     ...gift.campaign,
     trigger: '',
     target_amount_cents: 0,
@@ -113,6 +119,12 @@ it('saves by actual payment amount and imports external CDKs entered with the ca
     })
   )
   expect(save).toHaveBeenCalledWith(endpoint, {
+    plugin_id: 'purchase-gifts',
+    first_top_up_only: false,
+    starts: 0,
+    ends: 0,
+    bonus_quota: 0,
+    required_level: 0,
     id: 0,
     enabled: false,
     kind: 'topup',

@@ -13,11 +13,11 @@ import (
 )
 
 func PublicPurchaseGiftOffers(c *gin.Context) {
-	if !businessPluginEnabled(business.PurchaseGifts) {
+	if !businessPluginEnabled(business.PurchaseGifts) && !businessPluginEnabled(business.LevelCampaigns) && !businessPluginEnabled(business.FirstTopUp) {
 		common.ApiSuccess(c, gin.H{"offers": []model.PublicPurchaseGift{}})
 		return
 	}
-	offers, err := model.ListPublicPurchaseGifts()
+	offers, err := model.ListPublicPurchaseGifts(c.GetInt("id"))
 	if err != nil {
 		common.ApiErrorT(c, "Failed to load purchase gifts")
 		return
@@ -50,7 +50,7 @@ func MyPurchaseGiftCodes(c *gin.Context) {
 }
 
 func purchaseGiftAdminEnabled(c *gin.Context) bool {
-	if businessPluginEnabled(business.PurchaseGifts) {
+	if businessPluginEnabled(business.PurchaseGifts) || businessPluginEnabled(business.LevelCampaigns) || businessPluginEnabled(business.FirstTopUp) {
 		return true
 	}
 	common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Plugin is disabled"))
@@ -74,7 +74,12 @@ func AdminPurchaseGiftCampaigns(c *gin.Context) {
 	if !purchaseGiftAdminEnabled(c) {
 		return
 	}
-	campaigns, err := model.ListPurchaseGiftCampaignsAdmin()
+	pluginID := c.Query("plugin_id")
+	if pluginID != "" && pluginID != business.PurchaseGifts && pluginID != business.LevelCampaigns && pluginID != business.FirstTopUp {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	campaigns, err := model.ListPurchaseGiftCampaignsAdmin(pluginID)
 	if err != nil {
 		common.ApiErrorT(c, "Failed to load purchase gifts")
 		return

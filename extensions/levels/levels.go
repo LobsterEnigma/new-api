@@ -157,7 +157,13 @@ func (p *Progress) View(usable map[string]string) map[string]any {
 	}
 	if p.Rank < len(p.Policy.Levels) {
 		next := p.Policy.Levels[p.Rank]
-		result["next"] = map[string]any{"name": next.Name, "recharge": next.Recharge, "spend": next.Spend, "either": next.Either}
+		nextDiscounts := map[string]float64{}
+		for group := range usable {
+			if off := next.Rate(group); off > 0 && ratio_setting.ContainsGroupRatio(group) {
+				nextDiscounts[group] = off
+			}
+		}
+		result["next"] = map[string]any{"name": next.Name, "recharge": next.Recharge, "spend": next.Spend, "either": next.Either, "discounts": nextDiscounts}
 	}
 	return result
 }

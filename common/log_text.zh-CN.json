@@ -1,4 +1,5 @@
 {
+  "Failed to archive API conversation for user %d": "用户 %d 的 API 对话记录写入失败",
   "%d quota points": "%d 点额度",
   "reward action failed: %v": "活动操作失败：%v",
   "reward settlement failed: %v": "消耗回馈结算失败：%v",

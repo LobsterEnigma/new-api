@@ -49,14 +49,17 @@ type Selection =
   | { mode: 'import'; id: number }
   | { mode: 'clear'; id: number }
 
-export function PurchaseGiftSettings(props: { disabled: boolean }) {
+export function PurchaseGiftSettings(props: {
+  disabled: boolean
+  pluginId?: string
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [selection, setSelection] = useState<Selection | null>(null)
   const client = useQueryClient()
   const campaigns = useQuery({
     queryKey: [...purchaseGiftQueryKey, 'admin'],
-    queryFn: getPurchaseGiftCampaigns,
+    queryFn: () => getPurchaseGiftCampaigns(props.pluginId),
   })
   const clear = useMutation({
     mutationFn: clearPurchaseGiftCodes,
@@ -83,11 +86,15 @@ export function PurchaseGiftSettings(props: { disabled: boolean }) {
     )
   }
 
+  let title = t('Purchase gift campaigns')
+  if (props.pluginId === 'first-topup') title = t('First top-up rewards')
+  else if (props.pluginId === 'level-campaigns') title = t('Level campaigns')
+
   return (
     <section className='bg-muted/30 space-y-3 rounded-lg border px-4 py-4'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <h3 className='text-sm font-semibold'>
-          {t('Purchase gift campaigns')}
+          {title}
         </h3>
         <Button
           size='sm'
@@ -205,6 +212,7 @@ export function PurchaseGiftSettings(props: { disabled: boolean }) {
         <PurchaseGiftCampaignForm
           campaign={selection.campaign}
           disabled={props.disabled}
+          pluginId={props.pluginId}
           onClose={() => setSelection(null)}
         />
       )}

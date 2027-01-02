@@ -22,6 +22,8 @@ export const campaignKinds = ['draw', 'gift', 'rebate'] as const
 const regularPluginIds = [
   ...campaignKinds,
   'subscription-enhancer',
+  'sharing-review',
+  'conversation-review',
   'topup-history',
   'quota-expiration',
   'purchase-gifts',
@@ -33,6 +35,8 @@ const regularPluginIds = [
   'reading-overview',
   'usage-ui',
   'api-keys-ui',
+  'level-campaigns',
+  'first-topup',
 ] as const
 export const pluginIds = [...regularPluginIds, 'maintenance-mode'] as const
 

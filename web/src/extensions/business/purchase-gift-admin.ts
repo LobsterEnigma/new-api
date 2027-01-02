@@ -31,6 +31,12 @@ const campaign = z.object({
   plan_id: z.number(),
   label: z.string(),
   description: z.string(),
+  plugin_id: z.string().default('purchase-gifts'),
+  required_level: z.number().default(0),
+  first_top_up_only: z.boolean().default(false),
+  bonus_quota: z.number().default(0),
+  starts: z.number().default(0),
+  ends: z.number().default(0),
 })
 
 export type PurchaseGiftCampaign = z.infer<typeof campaign>
@@ -51,8 +57,10 @@ const endpoint = '/api/purchase-gifts/admin'
 
 export const purchaseGiftQueryKey = ['business', 'purchase-gifts'] as const
 
-export async function getPurchaseGiftCampaigns() {
-  const { data } = await api.get<Response>(endpoint)
+export async function getPurchaseGiftCampaigns(pluginId = 'purchase-gifts') {
+  const { data } = await api.get<Response>(endpoint, {
+    params: { plugin_id: pluginId },
+  })
   return adminData.parse(requireServerSuccess(data).data).campaigns
 }
 
@@ -132,8 +140,30 @@ export const purchaseGiftCampaignForm = z
         codes.every((code) => fitsUTF8(code, 512) && !/\p{Cc}/u.test(code))
       )
     }, 'Enter up to 5,000 valid codes, one per line.'),
+    required_level: z.string(),
+    first_top_up_only: z.boolean(),
+    bonus_quota: z.string(),
+    starts: z.string(),
+    ends: z.string(),
   })
   .superRefine((value, ctx) => {
+    if (
+      !/^\d+$/.test(value.required_level) ||
+      Number(value.required_level) > 30
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['required_level'],
+        message: 'Enter a valid level.',
+      })
+    }
+    if (!/^\d+$/.test(value.bonus_quota)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['bonus_quota'],
+        message: 'Enter a non-negative whole number.',
+      })
+    }
     if (
       value.kind === 'topup' &&
       value.trigger === 'credited_quota' &&

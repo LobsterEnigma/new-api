@@ -3,6 +3,7 @@ package business
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
@@ -73,4 +74,41 @@ func TestReviewWindow(t *testing.T) {
 	}
 	_, err := ReviewStopDate("2027-02-30")
 	require.Error(t, err)
+}
+
+func TestSharingNetworkBoundaries(t *testing.T) {
+	for _, pair := range [][2]string{{"10.20.30.1", "::ffff:10.20.30.234"}, {"2001:db8::1", "2001:db8::ffff"}} {
+		first, ok := networkID(pair[0])
+		require.True(t, ok)
+		other, ok := networkID(pair[1])
+		require.True(t, ok)
+		require.Equal(t, first, other)
+	}
+	_, ok := networkID("invalid")
+	require.False(t, ok)
+	var items []observation
+	for i, n := range []uint64{1, 1, 2, 2, 3, 4} {
+		items = append(items, observation{activity{UserID: 2, KeyID: 9, At: int64(i)}, n}, observation{activity{UserID: 2, KeyID: 10, At: int64(i)}, 7})
+	}
+	rows := sharingReport(items)
+	require.Len(t, rows, 2)
+	require.True(t, rows[0].Flagged)
+	require.Equal(t, 3, rows[0].Switches)
+	require.False(t, rows[1].Flagged)
+	require.Equal(t, 0, rows[1].Switches)
+}
+
+func TestSharingWindowRetention(t *testing.T) {
+	w := window[int64]{ttl: time.Hour, limit: 2, timestamp: func(ts int64) int64 { return ts }}
+	defer w.close()
+	for _, n := range []int64{100, 200, 300} {
+		w.add(n)
+	}
+	require.Equal(t, []int64{200, 300}, w.snapshot(3600))
+	require.Equal(t, []int64{300}, w.snapshot(3800))
+	require.Empty(t, w.snapshot(3900))
+	w.add(4000)
+	w.close()
+	w.add(4001)
+	require.Empty(t, w.snapshot(4002))
 }

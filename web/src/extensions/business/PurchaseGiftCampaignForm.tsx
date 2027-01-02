@@ -66,6 +66,7 @@ type Props = {
   campaign?: PurchaseGiftCampaign
   disabled: boolean
   onClose: () => void
+  pluginId?: string
 }
 
 export function PurchaseGiftCampaignForm(props: Props) {
@@ -91,6 +92,19 @@ export function PurchaseGiftCampaignForm(props: Props) {
       plan_id: props.campaign?.plan_id ? String(props.campaign.plan_id) : '',
       enabled: props.campaign?.enabled ?? false,
       codes: '',
+      required_level: props.campaign?.required_level
+        ? String(props.campaign.required_level)
+        : '0',
+      first_top_up_only: props.campaign?.first_top_up_only ?? false,
+      bonus_quota: props.campaign?.bonus_quota
+        ? String(props.campaign.bonus_quota)
+        : '0',
+      starts: props.campaign?.starts
+        ? new Date(props.campaign.starts * 1000).toISOString().slice(0, 10)
+        : '',
+      ends: props.campaign?.ends
+        ? new Date(props.campaign.ends * 1000).toISOString().slice(0, 10)
+        : '',
     },
   })
   const kind = useWatch({ control: form.control, name: 'kind' })
@@ -109,6 +123,8 @@ export function PurchaseGiftCampaignForm(props: Props) {
   })
   const save = useMutation({
     mutationFn: async (value: FormValues) => {
+      const toTimestamp = (date: string) =>
+        date ? Math.floor(new Date(`${date}T00:00:00Z`).getTime() / 1000) : 0
       const codes = parsePurchaseGiftCodeInput(value.codes)
       const campaign = await savePurchaseGiftCampaign({
         id: props.campaign?.id ?? 0,
@@ -129,6 +145,17 @@ export function PurchaseGiftCampaignForm(props: Props) {
         plan_id: value.kind === 'subscription' ? Number(value.plan_id) : 0,
         label: value.label,
         description: value.description,
+        plugin_id:
+          props.pluginId ?? props.campaign?.plugin_id ?? 'purchase-gifts',
+        required_level:
+          props.pluginId === 'level-campaigns'
+            ? Number(value.required_level || 0)
+            : 0,
+        first_top_up_only:
+          props.pluginId === 'first-topup' || value.first_top_up_only,
+        bonus_quota: Number(value.bonus_quota || 0),
+        starts: toTimestamp(value.starts),
+        ends: toTimestamp(value.ends),
       })
       if (codes.length === 0) return { codesAdded: 0, codeImportFailed: false }
       try {
@@ -217,6 +244,100 @@ export function PurchaseGiftCampaignForm(props: Props) {
               </FormItem>
             )}
           />
+          {props.pluginId === 'level-campaigns' && (
+            <FormField
+              control={form.control}
+              name='required_level'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Minimum user level')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      {...field}
+                      type='number'
+                      min={1}
+                      max={30}
+                      disabled={busy}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'Only users at this level or above can receive this activity reward.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
+          {(props.pluginId === 'level-campaigns' ||
+            props.pluginId === 'first-topup') && (
+            <FormField
+              control={form.control}
+              name='bonus_quota'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Bonus wallet quota')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      {...field}
+                      type='number'
+                      min={0}
+                      step={1}
+                      disabled={busy}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Added atomically after a successful matching top-up.')}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          )}
+          {props.pluginId === 'first-topup' && (
+            <SettingsSwitchField
+              controlId='first-top-up-only'
+              label={t('Only reward the first successful top-up')}
+              checked
+              disabled={busy}
+              onCheckedChange={() => undefined}
+              description={t(
+                'This activity is always limited to one successful top-up per user.'
+              )}
+            />
+          )}
+          {(props.pluginId === 'level-campaigns' ||
+            props.pluginId === 'first-topup') && (
+            <div className='grid gap-3 sm:grid-cols-2'>
+              <FormField
+                control={form.control}
+                name='starts'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Starts on')}</FormLabel>
+                    <FormControl>
+                      <Input {...field} type='date' disabled={busy} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='ends'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Ends on')}</FormLabel>
+                    <FormControl>
+                      <Input {...field} type='date' disabled={busy} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+          )}
           <FormField
             control={form.control}
             name='kind'

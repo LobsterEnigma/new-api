@@ -2,12 +2,18 @@ package router
 
 import (
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/extensions/business"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/gin-gonic/gin"
 )
 
 func registerBusinessExtensions(apiRouter *gin.RouterGroup) {
 	// Personal results and admin rules must never pass through shared caches.
+	apiRouter.GET("/log/sharing-review", middleware.DisableCache(), middleware.AdminAuth(), business.SharingReport)
+	conversations := apiRouter.Group("/log/conversation-review", middleware.DisableCache(), middleware.RootAuth())
+	conversations.GET("", controller.ConversationReport)
+	conversations.GET("/:id", controller.ConversationReport)
+	registerDashboardWrite(conversations, "DELETE", "/:id", "/:id/delete", middleware.CriticalRateLimit(), controller.ConversationReport)
 	rewards := apiRouter.Group("/rewards", middleware.DisableCache())
 	rewards.GET("/self", middleware.UserAuth(), controller.MyRewards)
 	rewards.GET("/rebates", middleware.UserAuth(), controller.MyWalletRebates)

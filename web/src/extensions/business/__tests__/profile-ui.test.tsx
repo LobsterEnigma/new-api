@@ -247,6 +247,7 @@ it('stops the soundtrack and hides the open review at the cutoff', async () => {
   expect(play).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: /Year in review/ }))
   await screen.findByText('Total tokens')
+  expect(within(screen.getByRole('dialog')).getByText('KING API')).toBeTruthy()
   expect(play).toHaveBeenCalled()
   const clock = vi.spyOn(Date, 'now').mockReturnValue(cutoff * 1000)
   try {

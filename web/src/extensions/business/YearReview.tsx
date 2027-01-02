@@ -17,14 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import {
-  ArrowLeft,
-  ArrowRight,
-  Music2,
-  Pause,
-  RotateCcw,
-  Sparkles,
-} from 'lucide-react'
+import { ArrowLeft, ArrowRight, Music2, Pause, RotateCcw } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -52,6 +45,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { activePlugins } from './registry'
+import { animateLake } from './review-lake'
 import night from './year-night.webp'
 
 type Review = {
@@ -184,6 +178,9 @@ export function YearReview({ compact = false }: { compact?: boolean }) {
             2026
           </span>
           <span className='text-base tracking-wide whitespace-normal sm:text-lg'>
+            <span className='block text-[10px] font-semibold tracking-[.2em] text-[#ffe5c4]'>
+              KING API
+            </span>
             {t('Year in review')}
           </span>
           <span className='ms-auto rounded-full border border-white/50 bg-slate-950/30 p-2 motion-safe:transition-transform motion-safe:group-hover:translate-x-1'>
@@ -239,6 +236,32 @@ function ReviewReader() {
     )
   }
   return <Story report={query.data} />
+}
+
+function ReviewLandscape({
+  phase,
+  reduced,
+}: {
+  phase: number
+  reduced: boolean
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const scene = useRef<ReturnType<typeof animateLake>>(undefined)
+  useEffect(() => {
+    if (!canvas.current) return
+    const lake = animateLake(canvas.current, 0, reduced)
+    scene.current = lake
+    return () => lake?.stop()
+  }, [reduced])
+  useEffect(() => scene.current?.move(phase), [phase, reduced])
+  return (
+    <canvas
+      ref={canvas}
+      aria-hidden='true'
+      className='pointer-events-none absolute inset-0 -z-10 size-full bg-cover bg-[65%_center]'
+      style={{ backgroundImage: `url(${night})` }}
+    />
+  )
 }
 
 function Story({ report: r }: { report: Review }) {
@@ -371,15 +394,15 @@ function Story({ report: r }: { report: Review }) {
       opts={{ duration: reduced ? 0 : 26 }}
     >
       <ReviewSoundtrack />
-      <img
-        src={night}
-        alt=''
-        className='absolute inset-0 -z-10 size-full object-cover object-[65%_center] motion-safe:transition-[filter] motion-safe:duration-1000'
-        style={{ filter: `hue-rotate(${[0, 22, -16, 0][index]}deg)` }}
+      <ReviewLandscape
+        phase={(3 * index) / (pages.length - 1)}
+        reduced={!!reduced}
       />
       <div className='flex items-center justify-center gap-3 px-10 pt-8 text-xs tracking-[.16em] text-[#ffe4be]'>
-        <Sparkles className='size-4' aria-hidden />
-        2026 · {t('Year in review')}
+        <span className='font-semibold tracking-[.14em]'>KING API</span>
+        <span className='border-s border-current/40 ps-3'>
+          2026 · {t('Year in review')}
+        </span>
       </div>
       <div className='mx-auto mt-5 mb-9 flex gap-2' aria-live='polite'>
         {pages.map((page, i) => (
@@ -402,7 +425,7 @@ function Story({ report: r }: { report: Review }) {
           </CarouselItem>
         ))}
       </CarouselContent>
-      <div className='mt-auto flex items-center justify-between gap-3 bg-gradient-to-t from-[#050c1c] to-transparent px-5 pt-36 pb-5 sm:px-8'>
+      <div className='mt-auto flex items-center justify-between gap-3 bg-gradient-to-t from-[#050c1c] via-[#050c1c]/20 to-transparent px-5 pt-36 pb-5 sm:px-8'>
         <Button
           size='icon'
           variant='ghost'

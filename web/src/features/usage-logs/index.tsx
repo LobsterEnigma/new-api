@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
-import { Activity, ShieldCheck } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,6 +24,7 @@ import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { activePlugins } from '@/extensions/business/registry'
+import { ReviewButton } from '@/extensions/business/ReviewButton'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 import { useStatus } from '@/hooks/use-status'
@@ -74,7 +74,10 @@ function UsageLogsContent(props: { premium: boolean }) {
     affinityDialogOpen,
     setAffinityDialogOpen,
   } = useUsageLogsContext()
-  const { canManageScope, viewScope, setViewScope } = useLogsViewScope()
+  const { status } = useStatus()
+  const plugins = activePlugins(status?.business_plugins)
+  const { canManageScope, isAdminView, isRootView, viewScope, setViewScope } =
+    useLogsViewScope()
   const tabNavGroups = useMemo<NavGroup[]>(
     () => [
       {
@@ -142,37 +145,38 @@ function UsageLogsContent(props: { premium: boolean }) {
           )}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='flex h-full min-h-0 flex-col gap-4'>
+          <div
+            className={`group relative flex h-full min-h-0 flex-col gap-4 ${
+              props.premium
+                ? 'overflow-hidden rounded-[1.75rem] border border-white/35 bg-white/45 p-2 shadow-[0_18px_60px_-36px_rgba(15,23,42,0.45)] backdrop-blur-2xl sm:p-3 dark:border-white/10 dark:bg-slate-950/35'
+                : ''
+            }`}
+          >
             {props.premium && (
-              <div className='relative overflow-hidden rounded-[1.75rem] border border-violet-500/15 bg-[radial-gradient(circle_at_90%_10%,rgba(167,139,250,0.2),transparent_30%),linear-gradient(135deg,rgba(24,24,42,0.98),rgba(17,24,39,0.95))] px-5 py-5 shadow-[0_24px_80px_-42px_rgba(139,92,246,0.8)] sm:px-7 sm:py-6'>
-                <div className='pointer-events-none absolute -top-12 -right-12 size-40 rounded-full border border-violet-300/15' />
-                <div className='relative flex flex-wrap items-start justify-between gap-5'>
-                  <div>
-                    <p className='mb-2 text-[11px] font-semibold tracking-[0.24em] text-violet-300/80 uppercase'>
-                      {t('Usage intelligence')}
-                    </p>
-                    <h2 className='text-2xl font-semibold tracking-[-0.04em] text-white sm:text-3xl'>
-                      {t('Every request leaves a clear trace.')}
-                    </h2>
-                    <p className='mt-2 max-w-2xl text-sm leading-relaxed text-slate-300'>
-                      {t(
-                        'Follow model activity, cost and timing without losing the story behind each request.'
-                      )}
-                    </p>
-                  </div>
-                  <div className='grid grid-cols-2 gap-2 text-xs text-slate-200'>
-                    <div className='rounded-2xl border border-white/10 bg-white/5 px-3 py-2'>
-                      <Activity className='mb-2 size-4 text-violet-300' />
-                      {t('Live activity')}
-                    </div>
-                    <div className='rounded-2xl border border-white/10 bg-white/5 px-3 py-2'>
-                      <ShieldCheck className='mb-2 size-4 text-emerald-300' />
-                      {t('Private by default')}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <>
+                <div
+                  aria-hidden='true'
+                  className='pointer-events-none absolute -top-24 -right-20 size-64 rounded-full bg-violet-300/10 blur-3xl transition-transform duration-700 group-hover:-translate-x-5 group-hover:translate-y-4'
+                />
+                <div
+                  aria-hidden='true'
+                  className='pointer-events-none absolute -bottom-20 -left-20 size-64 rounded-full bg-fuchsia-300/10 blur-3xl transition-transform duration-700 group-hover:translate-x-5 group-hover:-translate-y-4'
+                />
+              </>
             )}
+            {activeCategory === 'common' &&
+              isAdminView &&
+              (plugins.includes('sharing-review') ||
+                (isRootView && plugins.includes('conversation-review'))) && (
+                <div className='relative flex flex-wrap gap-2'>
+                  {plugins.includes('sharing-review') && (
+                    <ReviewButton kind='sharing-review' />
+                  )}
+                  {isRootView && plugins.includes('conversation-review') && (
+                    <ReviewButton kind='conversation-review' />
+                  )}
+                </div>
+              )}
             {showTaskSwitcher && (
               <Tabs value={activeCategory} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
@@ -184,7 +188,11 @@ function UsageLogsContent(props: { premium: boolean }) {
                 </TabsList>
               </Tabs>
             )}
-            <div className='min-h-0 flex-1'>
+            <div
+              className={
+                props.premium ? 'relative min-h-0 flex-1' : 'min-h-0 flex-1'
+              }
+            >
               <UsageLogsTable logCategory={activeCategory} />
             </div>
           </div>

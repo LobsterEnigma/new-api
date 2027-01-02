@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { activePlugins, campaignKinds } from '@/extensions/business/registry'
+import { LevelCard } from '@/extensions/levels/LevelCard'
 import { WalletExtension } from '@/extensions/wallet/WalletExtension'
 import { PurchaseGiftCodesCenter } from '@/features/purchase-gifts/components/PurchaseGiftCodesCenter'
 import { PurchaseGiftOfferList } from '@/features/purchase-gifts/components/PurchaseGiftOfferList'
@@ -401,6 +402,7 @@ export function Wallet(props: WalletProps) {
           >
             <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
               <WalletStatsCard user={user} loading={userLoading} />
+              <LevelCard membership={user?.membership} />
               {rebates()}
 
               <div

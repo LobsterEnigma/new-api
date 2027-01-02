@@ -224,6 +224,7 @@ export interface AffiliateTransferRequest {
  * User wallet data
  */
 export interface UserWalletData {
+  membership?: import('@/extensions/levels/LevelCard').Membership
   /** User ID */
   id: number
   /** Username */

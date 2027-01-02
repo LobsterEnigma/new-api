@@ -76,32 +76,23 @@ function ApiKeysPage(props: { premium: boolean }) {
           <ApiKeysPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className={shell}>
+          <div className={shell + (props.premium ? ' group' : '')}>
             {props.premium && (
-              <div className='mb-4 flex flex-wrap items-end justify-between gap-4 px-2 pt-1 sm:px-3'>
-                <div>
-                  <p className='mb-1 text-[11px] font-semibold tracking-[0.24em] text-sky-300/80 uppercase'>
-                    {t('API key control center')}
-                  </p>
-                  <h2 className='text-2xl font-semibold tracking-[-0.04em] text-white sm:text-3xl'>
-                    {t('Everything connected, clearly controlled.')}
-                  </h2>
-                  <p className='mt-2 max-w-2xl text-sm leading-relaxed text-slate-300'>
-                    {t(
-                      'Review permissions, activity and expiry in one calm workspace.'
-                    )}
-                  </p>
-                </div>
-                <div className='rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs text-slate-300'>
-                  <span className='mr-2 inline-block size-2 rounded-full bg-emerald-400 shadow-[0_0_14px_rgba(52,211,153,0.9)]' />
-                  {t('Protected workspace')}
-                </div>
-              </div>
+              <>
+                <div
+                  aria-hidden='true'
+                  className='pointer-events-none absolute -top-28 -right-24 size-72 rounded-full bg-sky-300/10 blur-3xl transition-transform duration-700 group-hover:-translate-x-5 group-hover:translate-y-4'
+                />
+                <div
+                  aria-hidden='true'
+                  className='pointer-events-none absolute -bottom-28 -left-24 size-72 rounded-full bg-indigo-300/10 blur-3xl transition-transform duration-700 group-hover:translate-x-5 group-hover:-translate-y-4'
+                />
+              </>
             )}
             <div
               className={
                 props.premium
-                  ? 'bg-background/95 rounded-[1.5rem] border border-white/10 p-1 sm:p-2'
+                  ? 'relative rounded-[1.5rem] border border-white/35 bg-white/55 p-1 shadow-[0_18px_60px_-36px_rgba(15,23,42,0.45)] backdrop-blur-2xl sm:p-2 dark:border-white/10 dark:bg-slate-950/45'
                   : ''
               }
             >
